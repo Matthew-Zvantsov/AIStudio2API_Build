@@ -32,9 +32,57 @@ const cooldowns = ref<Cooldown[]>([])
 const requests = shallowRef<RequestSummary[]>([])
 const config = ref<ServiceConfig | null>(null)
 const buildState = ref<BuildStateSnapshot | null>(null)
+// normalizeBuildSnapshot normalizes nullable Go JSON slices (accounts/keys/events/allowed_accounts) into safe arrays
+export function normalizeBuildSnapshot(raw: BuildStateSnapshot): BuildStateSnapshot {
+  const accountsList = Array.isArray(raw.accounts) ? raw.accounts : []
+  const keysList = Array.isArray(raw.keys)
+    ? raw.keys.map((key) => ({
+        ...key,
+        allowed_accounts: Array.isArray(key.allowed_accounts) ? key.allowed_accounts : [],
+      }))
+    : []
+  const eventsList = Array.isArray(raw.events) ? raw.events : []
+  const summary = raw.summary ?? {
+    opt_in_accounts: 0,
+    ready_accounts: 0,
+    quarantined_accounts: 0,
+    build_only_accounts: 0,
+    active_keys: 0,
+    hybrid_keys: 0,
+    build_only_keys: 0,
+    requests_today: 0,
+    daily_capacity: 0,
+  }
+  return {
+    config: raw.config,
+    accounts: accountsList,
+    keys: keysList,
+    events: eventsList,
+    summary: {
+      opt_in_accounts: Number(summary.opt_in_accounts ?? 0),
+      ready_accounts: Number(summary.ready_accounts ?? 0),
+      quarantined_accounts: Number(summary.quarantined_accounts ?? 0),
+      build_only_accounts: Number(summary.build_only_accounts ?? 0),
+      active_keys: Number(summary.active_keys ?? 0),
+      hybrid_keys: Number(summary.hybrid_keys ?? 0),
+      build_only_keys: Number(summary.build_only_keys ?? 0),
+      requests_today: Number(summary.requests_today ?? 0),
+      daily_capacity: Number(summary.daily_capacity ?? 0),
+    },
+  }
+}
+
+function setBuildState(snapshot: BuildStateSnapshot): void {
+  buildState.value = normalizeBuildSnapshot(snapshot)
+  errors.build = ''
+  loading.build = false
+}
+
 // models 是公开 API 中提供的模型，API 试用页与接入页只列出它们
 const models = computed(() =>
-  catalogModels.value.filter((model) => apiVisible(model, config.value)),
+  catalogModels.value.filter((model) =>
+    apiVisible(model, config.value, buildState.value?.config.enabled === true),
+  ),
 )
 const update = ref<UpdateStatus | null>(null)
 const startPending = ref(false)
@@ -180,12 +228,20 @@ async function loadConfig(): Promise<void> {
 }
 
 async function loadBuildState(): Promise<void> {
-  loading.build = buildState.value === null
+  loading.build = true
   errors.build = ''
   try {
-    buildState.value = await api.buildState()
+    const next = await api.buildState()
+    buildState.value = normalizeBuildSnapshot(next)
+    if (catalogModels.value.length === 0) {
+      void loadModels()
+    }
   } catch (error) {
-    errors.build = errorText(error)
+    const message = errorText(error)
+    errors.build = message
+    if (buildState.value !== null) {
+      showNotice(message, 'error')
+    }
   } finally {
     loading.build = false
   }
@@ -404,8 +460,7 @@ function handleAdminEvent(event: AdminEvent): void {
     return
   }
   if (event.type === 'build') {
-    buildState.value = event.data
-    loading.build = false
+    setBuildState(event.data)
     return
   }
   requests.value = upsertRequest(requests.value, event.data)
@@ -468,6 +523,7 @@ export function useConsole() {
     loadAccountData,
     loadRequestData,
     loadBuildState,
+    setBuildState,
     updateAccount,
     deleteAccounts,
     undoDelete,

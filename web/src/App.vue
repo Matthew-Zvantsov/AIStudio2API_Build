@@ -164,6 +164,7 @@ const {
   loadAccountData,
   loadRequestData,
   loadBuildState,
+  setBuildState,
   updateAccount,
   deleteAccounts,
   undoDelete,
@@ -533,7 +534,7 @@ onMounted(revealCurrentTab)
           :loading="loading.build"
           :error="errors.build"
           @refresh="loadBuildState"
-          @updated="buildState = $event"
+          @updated="setBuildState"
           @notice="showNotice"
         />
         <ModelsTable
@@ -543,6 +544,7 @@ onMounted(revealCurrentTab)
           :error="errors.models"
           :config="config"
           :accounts="accounts"
+          :build-safe-enabled="buildState?.config.enabled === true"
           @saved="config = $event"
           @notice="showNotice"
         />

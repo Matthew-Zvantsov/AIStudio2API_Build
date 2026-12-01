@@ -110,7 +110,14 @@ const models: Model[] = [
     top_p: 0.95,
     top_k: 64,
     thinking_budget: { default: -1, min: 128, max: 32768, can_disable: false },
-    capabilities: { thinking: true, google_search: true, code_execution: true, url_context: true },
+    capabilities: {
+      chat_model: true,
+      code_assistant: true,
+      thinking: true,
+      google_search: true,
+      code_execution: true,
+      url_context: true,
+    },
     channels: ['playground'],
   },
   {
@@ -125,7 +132,14 @@ const models: Model[] = [
     top_p: 0.95,
     top_k: 64,
     thinking_budget: { default: -1, min: 0, max: 24576, can_disable: true },
-    capabilities: { thinking: true, google_search: true, code_execution: true, url_context: true },
+    capabilities: {
+      chat_model: true,
+      code_assistant: true,
+      thinking: true,
+      google_search: true,
+      code_execution: true,
+      url_context: true,
+    },
     channels: ['playground'],
   },
   {
@@ -140,7 +154,12 @@ const models: Model[] = [
     top_p: 0.95,
     top_k: 64,
     thinking_budget: { default: 0, min: 0, max: 24576, can_disable: true },
-    capabilities: { thinking: true, google_search: true },
+    capabilities: {
+      chat_model: true,
+      code_assistant: true,
+      thinking: true,
+      google_search: true,
+    },
     channels: ['playground'],
   },
   {
@@ -148,10 +167,34 @@ const models: Model[] = [
     name: 'Imagen 3',
     description: 'Image generation model.',
     methods: ['predict'],
-    capabilities: { image_generation: true },
+    capabilities: { image_generation: true, image_route: true },
     channels: ['playground'],
   },
 ]
+
+function getAdminCatalogModels(): Model[] {
+  const result: Model[] = [...models]
+  for (const model of models) {
+    if (model.capabilities?.code_assistant !== true) continue
+    result.push(
+      {
+        ...model,
+        id: `${model.id}-build`,
+        name: `${model.name} (Build Safe Chat)`,
+        description: `${model.description ?? ''} Routed through Build Safe Mode Safe Chat profile.`.trim(),
+        channels: ['assistant'],
+      },
+      {
+        ...model,
+        id: `${model.id}-build-agent`,
+        name: `${model.name} (Build Coding Agent)`,
+        description: `${model.description ?? ''} Routed through Build Safe Mode Coding Agent profile.`.trim(),
+        channels: ['assistant'],
+      },
+    )
+  }
+  return result
+}
 
 let accounts: Account[] = [
   {
@@ -582,7 +625,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
     send('status', getStatus())
     send('accounts', { accounts })
-    send('models', { models })
+    send('models', { models: getAdminCatalogModels() })
     send('cooldowns', [])
     send('account_tasks', { tasks: [] })
     send('build', getBuildSnapshot())
@@ -773,7 +816,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 
   // Models, cooldowns, requests, latency
   if (pathname === '/api/models' && method === 'GET') {
-    sendJSON(res, 200, { models })
+    sendJSON(res, 200, { models: getAdminCatalogModels() })
     return true
   }
   if (pathname === '/api/cooldowns' && method === 'GET') {

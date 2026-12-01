@@ -84,6 +84,7 @@ func (s *server) registerBuildSafeAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/build/keys/{id}", s.handleBuildKeyUpdate)
 	mux.HandleFunc("DELETE /api/build/keys/{id}", s.handleBuildKeyDelete)
 	mux.HandleFunc("DELETE /api/build/events", s.handleBuildEventsClear)
+	mux.HandleFunc("POST /api/build/test-route", s.handleBuildTestRoute)
 }
 
 func (s *server) buildAccountSnapshots(r *http.Request) []aistudio.BuildAccountSummary {
@@ -311,4 +312,79 @@ func (s *server) handleBuildEventsClear(w http.ResponseWriter, r *http.Request) 
 	guard := aistudio.DefaultBuildGuard()
 	guard.ClearEvents()
 	writeJSON(w, http.StatusOK, guard.Snapshot(s.buildAccountSnapshots(r)))
+}
+
+func (s *server) handleBuildTestRoute(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		KeyID          string `json:"key_id"`
+		Pathname       string `json:"pathname"`
+		Model          string `json:"model"`
+		HasClientTools bool   `json:"has_client_tools"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeAdminError(w, http.StatusBadRequest, "invalid_json", "Invalid request payload")
+		return
+	}
+	targetPath := strings.TrimSpace(body.Pathname)
+	if targetPath == "" {
+		targetPath = "/v1/models"
+	}
+	targetModel := strings.TrimSpace(body.Model)
+	if targetModel == "" {
+		targetModel = "gemini-2.5-pro-build"
+	}
+
+	guard := aistudio.DefaultBuildGuard()
+	var targetKey *aistudio.BuildAPIKey
+	authScope := "open"
+	if strings.TrimSpace(body.KeyID) != "" {
+		targetKey = guard.KeyByID(body.KeyID)
+		if targetKey == nil || !targetKey.Enabled {
+			authScope = "unauthorized"
+		} else {
+			authScope = string(targetKey.Scope)
+		}
+	} else if s.config.APIKeys != nil && strings.TrimSpace(s.config.APIKeys()) != "" {
+		authScope = "standard"
+	}
+
+	route := aistudio.ResolveBuildModelRoute(targetPath, targetModel)
+	decision := guard.EvaluateRouteTest(s.buildAccountSnapshots(r), targetKey, authScope, route, body.HasClientTools)
+
+	visibleModels := make([]string, 0)
+	if authScope != "unauthorized" {
+		var catalog []aistudio.Model
+		if s.config.Admin != nil {
+			if list, err := s.config.Admin.CatalogModels(r.Context()); err == nil {
+				catalog = list
+			}
+		}
+		if len(catalog) == 0 && s.service != nil {
+			if list, err := s.service.Models(r.Context()); err == nil {
+				catalog = list
+			}
+		}
+		if len(catalog) > 0 {
+			simCtx := r.Context()
+			if targetKey != nil && targetKey.Enabled {
+				simCtx = aistudio.ContextWithBuildKey(simCtx, targetKey)
+			}
+			if route.ViaPrefix != "none" {
+				simCtx = aistudio.ContextWithBuildProfile(simCtx, route.Profile)
+			}
+			simReq := r.Clone(simCtx)
+			simReq.URL.Path = route.StrippedPathname
+			filtered := filterModelsForBuildScope(simReq, catalog)
+			for _, m := range filtered {
+				visibleModels = append(visibleModels, m.ID)
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"route":          route,
+		"auth_scope":     authScope,
+		"visible_models": visibleModels,
+		"decision":       decision,
+	})
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '@/api'
+import { normalizeBuildSnapshot } from '@/console'
 import { useI18n } from '@/i18n'
 import type { BuildStateSnapshot, Model } from '@/types'
 import type { IconName } from '@/icons'
@@ -31,40 +32,79 @@ const { errorText } = useI18n()
 const activeSection = ref<BuildSection>('overview')
 const togglingMaster = ref(false)
 
-const navItems = computed<{ id: BuildSection; label: string; icon: IconName; meta: string }[]>(
-  () => [
-    { id: 'overview', label: 'Overview & Safety', icon: 'build', meta: '' },
-    {
-      id: 'accounts',
-      label: 'Accounts & Applets',
-      icon: 'accounts',
-      meta: props.state
-        ? `${props.state.summary.ready_accounts}/${props.state.summary.opt_in_accounts}`
-        : '',
-    },
-    {
-      id: 'keys',
-      label: 'API Keys & Clients',
-      icon: 'terminal',
-      meta: props.state ? String(props.state.summary.active_keys) : '',
-    },
-    { id: 'guardrails', label: 'Safety Guardrails', icon: 'sliders', meta: '' },
-    {
-      id: 'events',
-      label: 'Security Log',
-      icon: 'logs',
-      meta: props.state && props.state.events.length > 0 ? String(props.state.events.length) : '',
-    },
-  ],
+const safeState = computed<BuildStateSnapshot | null>(() =>
+  props.state ? normalizeBuildSnapshot(props.state) : null,
 )
 
+const buildEnabled = computed(() => safeState.value?.config.enabled === true)
+
+watch(
+  buildEnabled,
+  (enabled) => {
+    if (!enabled) {
+      activeSection.value = 'overview'
+    }
+  },
+  { immediate: true },
+)
+
+const navItems = computed<{ id: BuildSection; label: string; icon: IconName; meta: string }[]>(
+  () => {
+    const state = safeState.value
+    const overview: { id: BuildSection; label: string; icon: IconName; meta: string } = {
+      id: 'overview',
+      label: 'Overview & Safety',
+      icon: 'build',
+      meta: '',
+    }
+    if (!state || !state.config.enabled) {
+      return [overview]
+    }
+    const eventsCount = state.events.length
+    return [
+      overview,
+      {
+        id: 'accounts',
+        label: 'Accounts & Applets',
+        icon: 'accounts',
+        meta: `${state.summary.ready_accounts}/${state.summary.opt_in_accounts}`,
+      },
+      {
+        id: 'keys',
+        label: 'API Keys & Clients',
+        icon: 'terminal',
+        meta: String(state.summary.active_keys),
+      },
+      { id: 'guardrails', label: 'Safety Guardrails', icon: 'sliders', meta: '' },
+      {
+        id: 'events',
+        label: 'Security Log',
+        icon: 'logs',
+        meta: eventsCount > 0 ? String(eventsCount) : '',
+      },
+    ]
+  },
+)
+
+function handleUpdated(next: BuildStateSnapshot): void {
+  emit('updated', normalizeBuildSnapshot(next))
+}
+
+function handleNavigate(section: BuildSection): void {
+  if (!buildEnabled.value && section !== 'overview') return
+  activeSection.value = section
+}
+
 async function toggleMaster(): Promise<void> {
-  if (!props.state) return
+  if (!safeState.value) return
   togglingMaster.value = true
-  const nextEnabled = !props.state.config.enabled
+  const nextEnabled = !safeState.value.config.enabled
   try {
     const next = await api.updateBuildConfig({ enabled: nextEnabled })
-    emit('updated', next)
+    handleUpdated(next)
+    if (!nextEnabled) {
+      activeSection.value = 'overview'
+    }
     emit(
       'notice',
       nextEnabled ? 'Build Safe Mode activated.' : 'Build Safe Mode switched to standby.',
@@ -90,25 +130,25 @@ async function toggleMaster(): Promise<void> {
             <UiIcon
               name="build"
               :size="17"
-              :class="state?.config.enabled ? 'text-green-400' : 'text-gray-400'"
+              :class="buildEnabled ? 'text-green-400' : 'text-gray-400'"
             />
           </div>
           <div>
             <div class="flex flex-wrap items-center gap-2.5">
               <h1 class="text-base font-semibold text-white">Build Safe Mode</h1>
               <span
-                v-if="state"
+                v-if="safeState"
                 class="inline-flex items-center gap-1.5 text-xs font-medium"
-                :class="state.config.enabled ? 'text-green-400' : 'text-gray-500'"
+                :class="buildEnabled ? 'text-green-400' : 'text-gray-500'"
               >
                 <span
                   class="h-1.5 w-1.5 rounded-full"
-                  :class="state.config.enabled ? 'bg-green-500' : 'bg-gray-600'"
+                  :class="buildEnabled ? 'bg-green-500' : 'bg-gray-600'"
                 />
-                {{ state.config.enabled ? 'Active' : 'Standby' }}
+                {{ buildEnabled ? 'Active' : 'Standby' }}
               </span>
               <span
-                v-if="state && state.config.strict_isolation"
+                v-if="safeState && safeState.config.strict_isolation"
                 class="text-xs text-gray-500"
               >
                 · Strict isolation
@@ -132,11 +172,11 @@ async function toggleMaster(): Promise<void> {
           </button>
 
           <button
-            v-if="state"
+            v-if="safeState"
             type="button"
             class="inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-xs font-medium transition disabled:opacity-50"
             :class="
-              state.config.enabled
+              buildEnabled
                 ? 'border border-line-strong bg-raised text-gray-200 hover:border-red-500/60 hover:text-red-300'
                 : 'bg-blue-600 text-white hover:bg-blue-500'
             "
@@ -144,11 +184,11 @@ async function toggleMaster(): Promise<void> {
             @click="toggleMaster"
           >
             <UiIcon
-              :name="togglingMaster ? 'spinner' : state.config.enabled ? 'stop' : 'play'"
+              :name="togglingMaster ? 'spinner' : buildEnabled ? 'stop' : 'play'"
               :size="13"
               :class="togglingMaster ? 'animate-spin' : ''"
             />
-            <span>{{ state.config.enabled ? 'Disable Build Safe Mode' : 'Enable Build Safe Mode' }}</span>
+            <span>{{ buildEnabled ? 'Disable Build Safe Mode' : 'Enable Build Safe Mode' }}</span>
           </button>
         </div>
       </div>
@@ -168,7 +208,7 @@ async function toggleMaster(): Promise<void> {
               ? 'border-blue-500 text-white'
               : 'border-transparent text-gray-400 hover:text-gray-200'
           "
-          @click="activeSection = item.id"
+          @click="handleNavigate(item.id)"
         >
           <UiIcon :name="item.icon" :size="14" />
           <span>{{ item.label }}</span>
@@ -187,7 +227,7 @@ async function toggleMaster(): Promise<void> {
     <div class="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-6">
       <div class="mx-auto max-w-6xl">
         <div
-          v-if="error !== '' && state === null"
+          v-if="error !== '' && safeState === null"
           class="flex items-center justify-between gap-4 rounded-lg border border-red-500/40 bg-panel px-4 py-3 text-xs text-red-300"
         >
           <span>{{ error }}</span>
@@ -201,7 +241,7 @@ async function toggleMaster(): Promise<void> {
         </div>
 
         <div
-          v-else-if="state === null"
+          v-else-if="safeState === null"
           class="flex items-center justify-center py-16 text-xs text-gray-400"
         >
           <UiIcon name="spinner" :size="16" class="mr-2 animate-spin" />
@@ -210,33 +250,36 @@ async function toggleMaster(): Promise<void> {
 
         <template v-else>
           <BuildOverviewSection
-            v-if="activeSection === 'overview'"
-            :state="state"
-            @navigate="activeSection = $event"
+            v-if="!buildEnabled || activeSection === 'overview'"
+            :state="safeState"
+            :toggling-master="togglingMaster"
+            @navigate="handleNavigate"
+            @enable="toggleMaster"
           />
           <BuildAccountsSection
             v-else-if="activeSection === 'accounts'"
-            :state="state"
-            @updated="emit('updated', $event)"
+            :state="safeState"
+            @updated="handleUpdated"
             @notice="(msg, tone) => emit('notice', msg, tone)"
           />
           <BuildKeysClientsSection
             v-else-if="activeSection === 'keys'"
-            :state="state"
+            :state="safeState"
             :models="models"
-            @updated="emit('updated', $event)"
+            @updated="handleUpdated"
+            @refresh="emit('refresh')"
             @notice="(msg, tone) => emit('notice', msg, tone)"
           />
           <BuildGuardrailsSection
             v-else-if="activeSection === 'guardrails'"
-            :state="state"
-            @updated="emit('updated', $event)"
+            :state="safeState"
+            @updated="handleUpdated"
             @notice="(msg, tone) => emit('notice', msg, tone)"
           />
           <BuildEventsSection
             v-else
-            :state="state"
-            @updated="emit('updated', $event)"
+            :state="safeState"
+            @updated="handleUpdated"
             @notice="(msg, tone) => emit('notice', msg, tone)"
           />
         </template>

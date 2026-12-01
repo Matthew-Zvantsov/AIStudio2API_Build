@@ -236,13 +236,25 @@ type BuildSecurityEvent struct {
 
 // BuildRouteResolution 是模型名与 URL 前缀解析后的目标路由信息
 type BuildRouteResolution struct {
-	BaseModel        string
-	RequestedModel   string
-	Profile          BuildProfile
-	ThinkingSuffix   string
-	ViaPrefix        string
-	ViaSuffix        string
-	StrippedPathname string
+	BaseModel        string       `json:"baseModel"`
+	RequestedModel   string       `json:"requestedModel"`
+	Profile          BuildProfile `json:"profile"`
+	ThinkingSuffix   string       `json:"thinkingSuffix"`
+	ViaPrefix        string       `json:"viaPrefix"`
+	ViaSuffix        string       `json:"viaSuffix"`
+	StrippedPathname string       `json:"strippedPathname"`
+}
+
+// BuildRouteTestDecision 表示干跑路由测试 (/api/build/test-route) 的安全护栏判定结果
+type BuildRouteTestDecision struct {
+	Allowed          bool   `json:"allowed"`
+	Status           int    `json:"status,omitempty"`
+	Code             string `json:"code,omitempty"`
+	Message          string `json:"message,omitempty"`
+	AccountID        string `json:"accountId,omitempty"`
+	AccountLabel     string `json:"accountLabel,omitempty"`
+	WaitMS           int64  `json:"waitMs,omitempty"`
+	StripClientTools bool   `json:"stripClientTools,omitempty"`
 }
 
 // BuildGuardError 表示被 Build 安全护栏拦截的错误，携带 HTTP 状态码与错误码
@@ -397,6 +409,8 @@ func NewBuildGuard(storageDir string) *BuildGuard {
 	g := &BuildGuard{
 		config:   DefaultBuildGuardConfig(),
 		accounts: make(map[string]*BuildAccountPolicy),
+		keys:     make([]*BuildAPIKey, 0),
+		events:   make([]BuildSecurityEvent, 0),
 		now:      time.Now,
 	}
 	if strings.TrimSpace(storageDir) != "" {
@@ -427,8 +441,21 @@ func (g *BuildGuard) loadLocked() error {
 	if state.Accounts != nil {
 		g.accounts = state.Accounts
 	}
-	g.keys = state.Keys
-	g.events = state.Events
+	if state.Keys != nil {
+		g.keys = state.Keys
+	} else {
+		g.keys = make([]*BuildAPIKey, 0)
+	}
+	for _, key := range g.keys {
+		if key != nil && key.AllowedAccounts == nil {
+			key.AllowedAccounts = make([]string, 0)
+		}
+	}
+	if state.Events != nil {
+		g.events = state.Events
+	} else {
+		g.events = make([]BuildSecurityEvent, 0)
+	}
 	return nil
 }
 
@@ -520,6 +547,24 @@ func (g *BuildGuard) MatchAPIKey(candidates []string) (*BuildAPIKey, error) {
 	return nil, nil
 }
 
+// KeyByID 按 ID 返回受管 API key 副本，未找到时返回 nil
+func (g *BuildGuard) KeyByID(id string) *BuildAPIKey {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, item := range g.keys {
+		if item.ID == id {
+			copied := *item
+			copied.AllowedAccounts = cloneNonNilStrings(item.AllowedAccounts)
+			return &copied
+		}
+	}
+	return nil
+}
+
 // CreateKey 生成并保存一个新的 Hybrid 或 Build-only API key
 func (g *BuildGuard) CreateKey(name string, scope BuildKeyScope, allowCodingAgent, allowWebSearch bool, allowedAccounts []string) (BuildAPIKey, error) {
 	name = strings.TrimSpace(name)
@@ -543,7 +588,7 @@ func (g *BuildGuard) CreateKey(name string, scope BuildKeyScope, allowCodingAgen
 		AllowCodingAgent: allowCodingAgent,
 		AllowWebSearch:   allowWebSearch,
 		Enabled:          true,
-		AllowedAccounts:  slices.Clone(allowedAccounts),
+		AllowedAccounts:  cloneNonNilStrings(allowedAccounts),
 		CreatedAt:        g.now().UTC(),
 	}
 	g.mu.Lock()
@@ -572,7 +617,7 @@ func (g *BuildGuard) UpdateKey(id string, name string, scope BuildKeyScope, allo
 			key.AllowCodingAgent = allowCodingAgent
 			key.AllowWebSearch = allowWebSearch
 			key.Enabled = enabled
-			key.AllowedAccounts = slices.Clone(allowedAccounts)
+			key.AllowedAccounts = cloneNonNilStrings(allowedAccounts)
 			g.appendEventLocked("info", "auth", "", "", key.Name, "", fmt.Sprintf("Updated API key %q (scope=%s, coding_agent=%t, enabled=%t)", key.Name, key.Scope, key.AllowCodingAgent, key.Enabled))
 			g.saveLocked()
 			return *key, nil
@@ -768,12 +813,219 @@ func (g *BuildGuard) CheckAndRecordBeforeBuild(accountID, label string, profile 
 	return wait, nil
 }
 
-// ClearEvents 清空 Build 安全事件日志
+// ClearEvents 清空 Build 安全事件日志（保持空切片避免 JSON 序列化为 null）
 func (g *BuildGuard) ClearEvents() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.events = nil
+	g.events = make([]BuildSecurityEvent, 0)
 	g.saveLocked()
+}
+
+// EvaluateRouteTest 对单次模拟请求执行干跑安全校验（不消耗配额），并写入 Build 安全日志
+func (g *BuildGuard) EvaluateRouteTest(
+	poolAccounts []BuildAccountSummary,
+	key *BuildAPIKey,
+	authScope string,
+	route BuildRouteResolution,
+	hasClientTools bool,
+) BuildRouteTestDecision {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	keyName := ""
+	if key != nil {
+		keyName = key.Name
+	}
+
+	record := func(severity, kind string, decision BuildRouteTestDecision) BuildRouteTestDecision {
+		msg := ""
+		if decision.Allowed {
+			target := decision.AccountLabel
+			if target == "" {
+				target = "Playground"
+			}
+			msg = fmt.Sprintf("Route test passed: %s -> %s via %s", route.RequestedModel, route.Profile, target)
+		} else {
+			msg = fmt.Sprintf("Route test blocked (%s): %s", decision.Code, decision.Message)
+		}
+		g.appendEventLocked(severity, kind, decision.AccountID, decision.AccountLabel, keyName, route.Profile, msg)
+		g.saveLocked()
+		return decision
+	}
+
+	if key != nil && !key.Enabled {
+		return record("warn", "auth", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusForbidden,
+			Code:    "build_key_disabled",
+			Message: fmt.Sprintf("Build API key %q is disabled.", key.Name),
+		})
+	}
+	if authScope == "unauthorized" {
+		return record("warn", "auth", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusUnauthorized,
+			Code:    "invalid_api_key",
+			Message: "Selected API key was not found or is invalid.",
+		})
+	}
+
+	isBuildRoute := route.Profile == BuildProfileSafeChat || route.Profile == BuildProfileCodingAgent
+	isBuildPrefix := route.ViaPrefix != "none"
+
+	if authScope == string(BuildKeyScopeBuildOnly) && !isBuildRoute && !isBuildPrefix {
+		return record("warn", "auth", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusForbidden,
+			Code:    "build_only_key_scope",
+			Message: "This API key is scoped to Build only. Use a -build model, /build/v1 prefix, or a Hybrid key for Playground.",
+		})
+	}
+
+	if !isBuildRoute && !isBuildPrefix {
+		return record("info", "profile", BuildRouteTestDecision{Allowed: true})
+	}
+
+	if !g.config.Enabled {
+		return record("warn", "auth", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusForbidden,
+			Code:    "build_mode_disabled",
+			Message: "Build Safe Mode is currently disabled. Enable it in the Build console tab first.",
+		})
+	}
+
+	if g.config.StrictIsolation && (authScope == "standard" || authScope == "open") {
+		return record("warn", "auth", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusForbidden,
+			Code:    "build_key_required",
+			Message: "Strict Build isolation is enabled. Use a Hybrid or Build-only API key (bld_...) for Build routes.",
+		})
+	}
+
+	if route.Profile == BuildProfileCodingAgent && key != nil && !key.AllowCodingAgent {
+		return record("warn", "auth", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusForbidden,
+			Code:    "coding_agent_not_allowed",
+			Message: fmt.Sprintf("API key %q is restricted to Safe Chat. Enable \"Coding Agent\" on this key or use -build instead of -build-agent.", key.Name),
+		})
+	}
+
+	stripClientTools := false
+	if route.Profile == BuildProfileSafeChat && hasClientTools {
+		if g.config.SafeChatToolPolicy == SafeChatToolReject {
+			return record("warn", "profile", BuildRouteTestDecision{
+				Allowed: false,
+				Status:  http.StatusBadRequest,
+				Code:    "safe_chat_tools_blocked",
+				Message: "Safe Chat (-build) blocks client tool definitions to minimize ban risk. Switch to -build-agent (or /build/agent/v1) for coding agents, or set Safe Chat tool policy to \"strip\".",
+			})
+		}
+		stripClientTools = true
+	}
+
+	now := g.now().UTC()
+	var optIn []*BuildAccountPolicy
+	for _, acc := range poolAccounts {
+		policy := g.ensureAccountLocked(acc.ID, acc.Label)
+		policy.AccountEnabled = acc.Enabled
+		policy.AccountState = string(acc.State)
+		if !policy.BuildEnabled || !policy.AccountEnabled || policy.AccountState != string(AccountReady) {
+			continue
+		}
+		if key != nil && len(key.AllowedAccounts) > 0 && !slices.Contains(key.AllowedAccounts, policy.AccountID) {
+			continue
+		}
+		optIn = append(optIn, policy)
+	}
+
+	if len(optIn) == 0 {
+		return record("warn", "quota", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusServiceUnavailable,
+			Code:    "no_build_accounts_enabled",
+			Message: "No opt-in Build accounts are currently enabled for this key. Enable \"Allow Build\" on at least one account in Build -> Accounts & Applets.",
+		})
+	}
+
+	var healthy []*BuildAccountPolicy
+	for _, p := range optIn {
+		if !p.Quarantined {
+			healthy = append(healthy, p)
+		}
+	}
+	if len(healthy) == 0 {
+		return record("error", "quarantine", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusServiceUnavailable,
+			Code:    "all_build_accounts_quarantined",
+			Message: "All opt-in Build accounts are currently in quarantine. Review the Build Security Log and clear quarantine manually after checking account health.",
+		})
+	}
+
+	slices.SortFunc(healthy, func(a, b *BuildAccountPolicy) int {
+		return a.RequestsToday - b.RequestsToday
+	})
+
+	var best *BuildAccountPolicy
+	var bestWait time.Duration
+	quotaReason := ""
+	for _, policy := range healthy {
+		policy.requestTimestamps = pruneTimes(policy.requestTimestamps, now.Add(-24*time.Hour))
+		policy.agentStepTimestamps = pruneTimes(policy.agentStepTimestamps, now.Add(-5*time.Minute))
+		lastHour := countSince(policy.requestTimestamps, now.Add(-time.Hour))
+		today := len(policy.requestTimestamps)
+		steps5m := len(policy.agentStepTimestamps)
+		if lastHour >= g.config.HourlyLimitPerAccount {
+			quotaReason = fmt.Sprintf("Account %s reached hourly Build cap (%d/%d).", policy.Label, lastHour, g.config.HourlyLimitPerAccount)
+			continue
+		}
+		if today >= g.config.DailyLimitPerAccount {
+			quotaReason = fmt.Sprintf("Account %s reached daily Build cap (%d/%d).", policy.Label, today, g.config.DailyLimitPerAccount)
+			continue
+		}
+		if route.Profile == BuildProfileCodingAgent && steps5m >= g.config.AgentMaxStepsPer5m {
+			quotaReason = fmt.Sprintf("Account %s reached Coding Agent 5-minute burst limit (%d/%d steps).", policy.Label, steps5m, g.config.AgentMaxStepsPer5m)
+			continue
+		}
+		var wait time.Duration
+		if policy.NextReadyAt != nil && policy.NextReadyAt.After(now) {
+			wait = policy.NextReadyAt.Sub(now)
+		}
+		if best == nil || wait < bestWait {
+			best = policy
+			bestWait = wait
+		}
+		if bestWait == 0 {
+			break
+		}
+	}
+
+	if best == nil {
+		if quotaReason == "" {
+			quotaReason = "All Build accounts reached their safety quota limits."
+		}
+		return record("warn", "quota", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusTooManyRequests,
+			Code:    "build_quota_exceeded",
+			Message: quotaReason,
+		})
+	}
+
+	kind := "profile"
+	if bestWait > 0 {
+		kind = "pacing"
+	}
+	return record("info", kind, BuildRouteTestDecision{
+		Allowed:          true,
+		AccountID:        best.AccountID,
+		AccountLabel:     best.Label,
+		WaitMS:           bestWait.Milliseconds(),
+		StripClientTools: stripClientTools,
+	})
 }
 
 // BuildAccountSummary 是生成 Build 快照时所需的账户摘要字段
@@ -784,12 +1036,12 @@ type BuildAccountSummary struct {
 	State   AccountState
 }
 
-// Snapshot 返回供管理台渲染的完整 Build Safe Mode 状态快照
+// Snapshot 返回供管理台渲染的完整 Build Safe Mode 状态快照（所有数组字段均为非 nil 切片）
 func (g *BuildGuard) Snapshot(poolAccounts []BuildAccountSummary) map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now().UTC()
-	var accountList []BuildAccountPolicy
+	accountList := make([]BuildAccountPolicy, 0, len(poolAccounts))
 	optIn, ready, quarantined, buildOnly, reqToday := 0, 0, 0, 0, 0
 	for _, acc := range poolAccounts {
 		policy := g.ensureAccountLocked(acc.ID, acc.Label)
@@ -818,7 +1070,7 @@ func (g *BuildGuard) Snapshot(poolAccounts []BuildAccountSummary) map[string]any
 	keysCopy := make([]BuildAPIKey, 0, len(g.keys))
 	for _, key := range g.keys {
 		copied := *key
-		copied.AllowedAccounts = slices.Clone(key.AllowedAccounts)
+		copied.AllowedAccounts = cloneNonNilStrings(key.AllowedAccounts)
 		keysCopy = append(keysCopy, copied)
 		if key.Enabled {
 			activeKeys++
@@ -829,11 +1081,13 @@ func (g *BuildGuard) Snapshot(poolAccounts []BuildAccountSummary) map[string]any
 			buildOnlyKeys++
 		}
 	}
+	eventsCopy := make([]BuildSecurityEvent, len(g.events))
+	copy(eventsCopy, g.events)
 	return map[string]any{
 		"config":   g.config,
 		"accounts": accountList,
 		"keys":     keysCopy,
-		"events":   slices.Clone(g.events),
+		"events":   eventsCopy,
 		"summary": map[string]int{
 			"opt_in_accounts":      optIn,
 			"ready_accounts":       ready,
@@ -846,6 +1100,15 @@ func (g *BuildGuard) Snapshot(poolAccounts []BuildAccountSummary) map[string]any
 			"daily_capacity":       ready * g.config.DailyLimitPerAccount,
 		},
 	}
+}
+
+func cloneNonNilStrings(items []string) []string {
+	if len(items) == 0 {
+		return make([]string, 0)
+	}
+	out := make([]string, len(items))
+	copy(out, items)
+	return out
 }
 
 func (g *BuildGuard) ensureAccountLocked(accountID, label string) *BuildAccountPolicy {

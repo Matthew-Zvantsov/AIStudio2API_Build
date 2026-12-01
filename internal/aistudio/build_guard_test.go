@@ -89,3 +89,51 @@ func TestBuildGuardKeyLifecycleAndAppletCooldown(t *testing.T) {
 		t.Fatalf("second rotation inside cooldown should fail")
 	}
 }
+
+func TestBuildGuardSnapshotNonNilSlicesAndRouteTest(t *testing.T) {
+	g := NewBuildGuard("")
+
+	snap := g.Snapshot(nil)
+	if accounts, ok := snap["accounts"].([]BuildAccountPolicy); !ok || accounts == nil {
+		t.Fatalf("expected non-nil empty accounts slice, got %#v", snap["accounts"])
+	}
+	if keys, ok := snap["keys"].([]BuildAPIKey); !ok || keys == nil {
+		t.Fatalf("expected non-nil empty keys slice, got %#v", snap["keys"])
+	}
+	if events, ok := snap["events"].([]BuildSecurityEvent); !ok || events == nil {
+		t.Fatalf("expected non-nil empty events slice, got %#v", snap["events"])
+	}
+
+	cfg := DefaultBuildGuardConfig()
+	cfg.Enabled = true
+	if _, err := g.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig failed: %v", err)
+	}
+	g.ClearEvents()
+	snapAfterClear := g.Snapshot(nil)
+	if events, ok := snapAfterClear["events"].([]BuildSecurityEvent); !ok || events == nil {
+		t.Fatalf("expected non-nil events slice after ClearEvents, got %#v", snapAfterClear["events"])
+	}
+
+	key, err := g.CreateKey("CLI Hybrid", BuildKeyScopeHybrid, false, true, nil)
+	if err != nil {
+		t.Fatalf("CreateKey failed: %v", err)
+	}
+	if key.AllowedAccounts == nil {
+		t.Fatalf("expected non-nil AllowedAccounts on created key")
+	}
+	g.SetAccountPolicy("acc-1", "sandbox@example.com", true, false)
+	pool := []BuildAccountSummary{{ID: "acc-1", Label: "sandbox@example.com", Enabled: true, State: AccountReady}}
+
+	safeRoute := ResolveBuildModelRoute("/v1/chat/completions", "gemini-2.5-pro-build")
+	dec := g.EvaluateRouteTest(pool, &key, string(key.Scope), safeRoute, false)
+	if !dec.Allowed || dec.AccountID != "acc-1" {
+		t.Fatalf("expected safe_chat route test to pass via acc-1, got %+v", dec)
+	}
+
+	agentRoute := ResolveBuildModelRoute("/v1/chat/completions", "gemini-2.5-pro-build-agent")
+	decBlocked := g.EvaluateRouteTest(pool, &key, string(key.Scope), agentRoute, true)
+	if decBlocked.Allowed || decBlocked.Code != "coding_agent_not_allowed" {
+		t.Fatalf("expected coding_agent route test to be blocked for non-agent key, got %+v", decBlocked)
+	}
+}
