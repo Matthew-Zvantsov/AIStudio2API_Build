@@ -1,6 +1,6 @@
 services:
   aistudio2api:
-    image: ghcr.io/mag1cfall/aistudio2api:latest
+    image: aistudio2api:build-safe
     build: .
     container_name: aistudio2api
     restart: unless-stopped
