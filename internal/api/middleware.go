@@ -619,6 +619,18 @@ func sameOriginMiddleware(next http.Handler) http.Handler {
 func authMiddleware(configuredKeys func() string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if buildKey, err := aistudio.DefaultBuildGuard().MatchAPIKey(apiKeyCandidates(r)); err != nil {
+			var guardErr *aistudio.BuildGuardError
+			if errors.As(err, &guardErr) {
+				switch requestProtocol(r) {
+				case "gemini":
+					writeGeminiError(w, guardErr.Status, geminiErrorStatus(guardErr), guardErr.Message)
+				case "anthropic":
+					writeAnthropicError(w, guardErr.Status, anthropicErrorType(guardErr), guardErr.Message)
+				default:
+					writeOpenAIError(w, guardErr.Status, guardErr.Code, guardErr.Message)
+				}
+				return
+			}
 			writeAuthError(w, r)
 			return
 		} else if buildKey != nil {

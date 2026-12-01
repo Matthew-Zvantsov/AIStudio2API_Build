@@ -531,10 +531,12 @@ onMounted(revealCurrentTab)
           v-else-if="currentTab === 'build'"
           :state="buildState"
           :models="catalogModels"
+          :service-state="serviceState"
           :loading="loading.build"
           :error="errors.build"
           @refresh="loadBuildState"
           @updated="setBuildState"
+          @start-service="startService"
           @notice="showNotice"
         />
         <ModelsTable

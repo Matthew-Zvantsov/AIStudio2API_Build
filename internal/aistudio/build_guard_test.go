@@ -1,6 +1,10 @@
 package aistudio
 
 import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -39,6 +43,12 @@ func TestResolveBuildModelRoute(t *testing.T) {
 func TestBuildGuardQuotasAndQuarantine(t *testing.T) {
 	g := NewBuildGuard("")
 	cfg := DefaultBuildGuardConfig()
+	if cfg.MinDelaySec != 25 || cfg.JitterSec != 20 || cfg.HourlyLimitPerAccount != 12 || cfg.DailyLimitPerAccount != 45 ||
+		cfg.AppletRotateTrajectories != 25 || cfg.AppletRotateHours != 12 || cfg.MinAppletCreateIntervalMinutes != 60 ||
+		cfg.AgentMaxStepsPer5m != 6 || cfg.MaxContextKBSafeChat != 120 || cfg.MaxContextKBAgent != 240 ||
+		cfg.SafeChatToolPolicy != SafeChatToolStrip || cfg.AutoQuarantineMalformedLimit != 2 {
+		t.Fatalf("default config does not match unified Maximum Protection baseline: %+v", cfg)
+	}
 	cfg.Enabled = true
 	cfg.HourlyLimitPerAccount = 2
 	cfg.DailyLimitPerAccount = 4
@@ -70,7 +80,7 @@ func TestBuildGuardQuotasAndQuarantine(t *testing.T) {
 
 func TestBuildGuardKeyLifecycleAndAppletCooldown(t *testing.T) {
 	g := NewBuildGuard("")
-	now := time.Now().UTC()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	g.now = func() time.Time { return now }
 
 	created, err := g.CreateKey("OpenDevin Hybrid", BuildKeyScopeHybrid, true, true, nil)
@@ -82,11 +92,118 @@ func TestBuildGuardKeyLifecycleAndAppletCooldown(t *testing.T) {
 		t.Fatalf("MatchAPIKey failed: matched=%v err=%v", matched, err)
 	}
 
+	g.RecordKeyUsage(created.ID)
+	g.RecordKeyUsage(created.ID)
+	snap := g.Snapshot(nil)
+	keys := snap["keys"].([]BuildAPIKey)
+	if len(keys) != 1 || keys[0].RequestsToday != 2 {
+		t.Fatalf("expected RequestsToday=2 after two calls, got %+v", keys)
+	}
+	// Rollover to next UTC day resets count in snapshot
+	now = now.Add(24 * time.Hour)
+	snapNextDay := g.Snapshot(nil)
+	keysNextDay := snapNextDay["keys"].([]BuildAPIKey)
+	if keysNextDay[0].RequestsToday != 0 {
+		t.Fatalf("expected RequestsToday=0 on next UTC day, got %d", keysNextDay[0].RequestsToday)
+	}
+
 	if _, err := g.RotateApplet("acc-1", "test@example.com", true); err != nil {
 		t.Fatalf("initial force rotation failed: %v", err)
 	}
 	if _, err := g.RotateApplet("acc-1", "test@example.com", false); err == nil {
 		t.Fatalf("second rotation inside cooldown should fail")
+	}
+}
+
+func TestBuildGuardPrepareGenerateRequestAndErrorStatus(t *testing.T) {
+	g := NewBuildGuard("")
+	cfg := DefaultBuildGuardConfig()
+	cfg.Enabled = true
+	if _, err := g.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig failed: %v", err)
+	}
+	safeKey, err := g.CreateKey("OpenCode Safe", BuildKeyScopeHybrid, false, true, nil)
+	if err != nil {
+		t.Fatalf("CreateKey failed: %v", err)
+	}
+
+	// Default Maximum Protection policy strips client tools automatically on -build
+	ctx := ContextWithBuildKey(context.Background(), &safeKey)
+	req := GenerateRequest{
+		Model: "gemini-4-neon-build",
+		Tools: Tools{
+			Functions:  []FunctionDeclaration{{Name: "read_file"}},
+			ToolConfig: ToolConfig{Mode: "auto"},
+		},
+	}
+	prepared, err := g.PrepareGenerateRequest(ctx, req)
+	if err != nil {
+		t.Fatalf("expected Safe Chat strip policy to allow request, got err=%v", err)
+	}
+	if len(prepared.Tools.Functions) != 0 || prepared.Tools.ToolConfig.Mode != "none" {
+		t.Fatalf("expected client tools to be stripped, got %+v", prepared.Tools)
+	}
+
+	// Switching policy to reject returns BuildGuardError implementing HTTPStatus() == 400 and ErrorCode()
+	cfg.SafeChatToolPolicy = SafeChatToolReject
+	if _, err := g.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig reject failed: %v", err)
+	}
+	_, err = g.PrepareGenerateRequest(ctx, req)
+	if err == nil {
+		t.Fatalf("expected Safe Chat reject policy to block client tools")
+	}
+	guardErr, ok := err.(*BuildGuardError)
+	if !ok {
+		t.Fatalf("expected *BuildGuardError, got %T", err)
+	}
+	if guardErr.HTTPStatus() != http.StatusBadRequest || guardErr.ErrorCode() != "safe_chat_tools_blocked" {
+		t.Fatalf("unexpected BuildGuardError status/code: %d %q", guardErr.HTTPStatus(), guardErr.ErrorCode())
+	}
+
+	// Prefix /build/v1 rewrites bare base model to -build
+	prefixCtx := ContextWithBuildProfile(ctx, BuildProfileSafeChat)
+	prefixPrepared, err := g.PrepareGenerateRequest(prefixCtx, GenerateRequest{Model: "gemini-4-neon"})
+	if err != nil {
+		t.Fatalf("expected prefix Safe Chat without tools to pass, got %v", err)
+	}
+	if prefixPrepared.Model != "gemini-4-neon-build" {
+		t.Fatalf("expected model rewrite to gemini-4-neon-build, got %q", prefixPrepared.Model)
+	}
+}
+
+func TestBuildGuardMigratesLegacyMaximumDefaults(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{
+  "config": {
+    "enabled": true,
+    "strict_isolation": true,
+    "preset": "maximum",
+    "min_delay_sec": 12,
+    "jitter_sec": 16,
+    "hourly_limit_per_account": 15,
+    "daily_limit_per_account": 60,
+    "applet_rotate_trajectories": 12,
+    "applet_rotate_hours": 24,
+    "min_applet_create_interval_minutes": 180,
+    "agent_max_steps_per_5m": 6,
+    "max_context_kb_safe_chat": 96,
+    "max_context_kb_agent": 160,
+    "safe_chat_tool_policy": "reject",
+    "auto_quarantine_on_403": true,
+    "auto_quarantine_malformed_threshold": 3
+  },
+  "accounts": {},
+  "keys": [],
+  "events": []
+}`
+	if err := os.WriteFile(filepath.Join(dir, buildStateFileName), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy state: %v", err)
+	}
+	g := NewBuildGuard(dir)
+	cfg := g.Config()
+	if !cfg.Enabled || cfg.MinDelaySec != 25 || cfg.JitterSec != 20 || cfg.HourlyLimitPerAccount != 12 || cfg.DailyLimitPerAccount != 45 || cfg.SafeChatToolPolicy != SafeChatToolStrip {
+		t.Fatalf("legacy maximum config was not migrated cleanly: %+v", cfg)
 	}
 }
 
@@ -126,9 +243,9 @@ func TestBuildGuardSnapshotNonNilSlicesAndRouteTest(t *testing.T) {
 	pool := []BuildAccountSummary{{ID: "acc-1", Label: "sandbox@example.com", Enabled: true, State: AccountReady}}
 
 	safeRoute := ResolveBuildModelRoute("/v1/chat/completions", "gemini-2.5-pro-build")
-	dec := g.EvaluateRouteTest(pool, &key, string(key.Scope), safeRoute, false)
-	if !dec.Allowed || dec.AccountID != "acc-1" {
-		t.Fatalf("expected safe_chat route test to pass via acc-1, got %+v", dec)
+	dec := g.EvaluateRouteTest(pool, &key, string(key.Scope), safeRoute, true)
+	if !dec.Allowed || dec.AccountID != "acc-1" || !dec.StripClientTools {
+		t.Fatalf("expected safe_chat route test to strip tools and pass via acc-1, got %+v", dec)
 	}
 
 	agentRoute := ResolveBuildModelRoute("/v1/chat/completions", "gemini-2.5-pro-build-agent")

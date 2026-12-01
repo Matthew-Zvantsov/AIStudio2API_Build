@@ -3,9 +3,10 @@ import test from 'node:test'
 import type { BuildApiKey, Model } from '../types'
 import {
   BUILD_CLIENTS,
-  DEFAULT_BUILD_BASE_MODELS,
+  MISSING_BASE_MODEL_PLACEHOLDER,
   generateBuildClientSnippet,
   resolveBuildBaseModels,
+  resolveEffectiveBaseModel,
 } from './clientSnippets'
 
 const sampleKey: BuildApiKey = {
@@ -76,12 +77,20 @@ void test('resolveBuildBaseModels falls back to chat models when no build metada
   )
 })
 
-void test('resolveBuildBaseModels falls back to defaults when catalog is empty', () => {
+void test('resolveBuildBaseModels returns empty list when catalog is empty instead of hardcoded models', () => {
   const result = resolveBuildBaseModels([])
-  assert.deepEqual(
-    result.map((m) => m.id),
-    DEFAULT_BUILD_BASE_MODELS.map((m) => m.id),
-  )
+  assert.deepEqual(result, [])
+  assert.equal(resolveEffectiveBaseModel('gemini-2.5-pro', result), '')
+
+  const snippet = generateBuildClientSnippet({
+    client: 'opencode',
+    mode: 'unified_suffix',
+    origin: 'http://localhost:3000',
+    baseModel: '',
+    key: sampleKey,
+  })
+  assert.equal(snippet.modelId, MISSING_BASE_MODEL_PLACEHOLDER)
+  assert.ok(!snippet.code.includes('gemini-2.5'))
 })
 
 void test('generateBuildClientSnippet dynamically interpolates selected baseModel for every client', () => {

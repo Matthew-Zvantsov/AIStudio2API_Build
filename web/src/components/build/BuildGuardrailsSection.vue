@@ -72,7 +72,7 @@ function applyPreset(preset: BuildPreset): void {
     draft.agent_max_steps_per_5m = 6
     draft.max_context_kb_safe_chat = 120
     draft.max_context_kb_agent = 240
-    draft.safe_chat_tool_policy = 'reject'
+    draft.safe_chat_tool_policy = 'strip'
     draft.auto_quarantine_on_403 = true
     draft.auto_quarantine_malformed_threshold = 2
   } else if (preset === 'balanced') {
@@ -175,7 +175,7 @@ async function save(): Promise<void> {
         >
           <div class="text-xs font-semibold text-white">Maximum Protection</div>
           <p class="mt-1 text-xs text-gray-400">
-            25s+20s delay, 12/hr, 45/day, reject Safe Chat tools, strict 2-failure quarantine.
+            25s+20s delay, 12/hr, 45/day, strip Safe Chat tools, strict 2-failure quarantine.
           </p>
         </button>
 

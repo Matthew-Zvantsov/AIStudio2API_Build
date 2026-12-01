@@ -591,14 +591,18 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 		}
 		if profile == BuildProfileSafeChat && len(request.Tools.Functions) > 0 && request.Tools.ToolConfig.Mode != "none" {
 			if guardCfg.SafeChatToolPolicy == SafeChatToolReject {
-				return nil, nil, &BuildGuardError{Status: http.StatusBadRequest, Code: "safe_chat_tools_blocked", Message: "Safe Chat (-build) blocks client tools; switch to -build-agent or /build/agent/v1"}
+				return nil, nil, &BuildGuardError{Status: http.StatusBadRequest, Code: "safe_chat_tools_blocked", Message: "Safe Chat (-build) blocks client tools; switch to -build-agent or /build/agent/v1, or set Safe Chat tool policy to strip."}
 			}
 			request.Tools.Functions = nil
 			request.Tools.ToolConfig.Mode = "none"
+			request.Tools.ToolConfig.AllowedFunctionNames = nil
 		}
 		wait, err := guard.CheckAndRecordBeforeBuild(lease.Account().ID, lease.Account().Config.Label, profile, keyName)
 		if err != nil {
 			return nil, nil, err
+		}
+		if buildKey != nil {
+			guard.RecordKeyUsage(buildKey.ID)
 		}
 		if wait > 0 {
 			timer := time.NewTimer(wait)

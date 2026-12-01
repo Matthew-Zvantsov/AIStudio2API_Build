@@ -100,19 +100,19 @@ func DefaultBuildGuardConfig() BuildGuardConfig {
 		Enabled:                        false,
 		StrictIsolation:                true,
 		Preset:                         BuildPresetMaximum,
-		MinDelaySec:                    12,
-		JitterSec:                      16,
-		HourlyLimitPerAccount:          15,
-		DailyLimitPerAccount:           60,
-		AppletRotateTrajectories:       12,
-		AppletRotateHours:              24,
-		MinAppletCreateIntervalMinutes: 180,
+		MinDelaySec:                    25,
+		JitterSec:                      20,
+		HourlyLimitPerAccount:          12,
+		DailyLimitPerAccount:           45,
+		AppletRotateTrajectories:       25,
+		AppletRotateHours:              12,
+		MinAppletCreateIntervalMinutes: 60,
 		AgentMaxStepsPer5m:             6,
-		MaxContextKBSafeChat:           96,
-		MaxContextKBAgent:              160,
-		SafeChatToolPolicy:             SafeChatToolReject,
+		MaxContextKBSafeChat:           120,
+		MaxContextKBAgent:              240,
+		SafeChatToolPolicy:             SafeChatToolStrip,
 		AutoQuarantineOn403:            true,
-		AutoQuarantineMalformedLimit:   3,
+		AutoQuarantineMalformedLimit:   2,
 	}
 }
 
@@ -136,19 +136,19 @@ func (c *BuildGuardConfig) ApplyPreset(preset BuildGuardPreset) {
 		c.AutoQuarantineOn403 = def.AutoQuarantineOn403
 		c.AutoQuarantineMalformedLimit = def.AutoQuarantineMalformedLimit
 	case BuildPresetBalanced:
-		c.MinDelaySec = 6
-		c.JitterSec = 8
-		c.HourlyLimitPerAccount = 30
-		c.DailyLimitPerAccount = 120
-		c.AppletRotateTrajectories = 24
-		c.AppletRotateHours = 48
-		c.MinAppletCreateIntervalMinutes = 90
-		c.AgentMaxStepsPer5m = 12
-		c.MaxContextKBSafeChat = 160
-		c.MaxContextKBAgent = 256
+		c.MinDelaySec = 15
+		c.JitterSec = 15
+		c.HourlyLimitPerAccount = 20
+		c.DailyLimitPerAccount = 80
+		c.AppletRotateTrajectories = 40
+		c.AppletRotateHours = 24
+		c.MinAppletCreateIntervalMinutes = 60
+		c.AgentMaxStepsPer5m = 10
+		c.MaxContextKBSafeChat = 180
+		c.MaxContextKBAgent = 360
 		c.SafeChatToolPolicy = SafeChatToolStrip
 		c.AutoQuarantineOn403 = true
-		c.AutoQuarantineMalformedLimit = 5
+		c.AutoQuarantineMalformedLimit = 3
 	}
 }
 
@@ -160,8 +160,11 @@ func (c BuildGuardConfig) Validate() error {
 	if c.SafeChatToolPolicy != SafeChatToolReject && c.SafeChatToolPolicy != SafeChatToolStrip {
 		return fmt.Errorf("invalid safe_chat_tool_policy %q", c.SafeChatToolPolicy)
 	}
-	if c.MinDelaySec < 0 || c.MinDelaySec > 300 || c.JitterSec < 0 || c.JitterSec > 300 {
-		return fmt.Errorf("delay and jitter must be between 0 and 300 seconds")
+	if c.MinDelaySec < 10 || c.MinDelaySec > 300 {
+		return fmt.Errorf("min_delay_sec must be between 10 and 300 seconds")
+	}
+	if c.JitterSec < 0 || c.JitterSec > 300 {
+		return fmt.Errorf("jitter_sec must be between 0 and 300 seconds")
 	}
 	if c.HourlyLimitPerAccount < 1 || c.HourlyLimitPerAccount > 200 {
 		return fmt.Errorf("hourly_limit_per_account must be between 1 and 200")
@@ -169,8 +172,8 @@ func (c BuildGuardConfig) Validate() error {
 	if c.DailyLimitPerAccount < c.HourlyLimitPerAccount || c.DailyLimitPerAccount > 1000 {
 		return fmt.Errorf("daily_limit_per_account must be >= hourly_limit_per_account and <= 1000")
 	}
-	if c.AppletRotateTrajectories < 1 || c.AppletRotateHours < 1 || c.MinAppletCreateIntervalMinutes < 15 {
-		return fmt.Errorf("applet rotation thresholds are out of safe bounds")
+	if c.AppletRotateTrajectories < 1 || c.AppletRotateHours < 1 || c.MinAppletCreateIntervalMinutes < 60 || c.MinAppletCreateIntervalMinutes > 1440 {
+		return fmt.Errorf("applet rotation thresholds are out of safe bounds (min create cooldown >= 60 min)")
 	}
 	if c.AgentMaxStepsPer5m < 1 || c.AgentMaxStepsPer5m > 60 {
 		return fmt.Errorf("agent_max_steps_per_5m must be between 1 and 60")
@@ -266,6 +269,16 @@ type BuildGuardError struct {
 
 func (e *BuildGuardError) Error() string {
 	return e.Message
+}
+
+// HTTPStatus 返回护栏错误对应的精确 HTTP 状态码，供 API 层错误编码器直接透传（避免退化为 502）
+func (e *BuildGuardError) HTTPStatus() int {
+	return e.Status
+}
+
+// ErrorCode 返回护栏错误的机器可读错误码
+func (e *BuildGuardError) ErrorCode() string {
+	return e.Code
 }
 
 type buildProfileContextKey struct{}
@@ -435,8 +448,12 @@ func (g *BuildGuard) loadLocked() error {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return err
 	}
+	migrated := migrateLegacyBuildGuardConfig(&state.Config)
 	if err := state.Config.Validate(); err == nil {
 		g.config = state.Config
+	}
+	if migrated {
+		g.saveLocked()
 	}
 	if state.Accounts != nil {
 		g.accounts = state.Accounts
@@ -813,6 +830,138 @@ func (g *BuildGuard) CheckAndRecordBeforeBuild(accountID, label string, profile 
 	return wait, nil
 }
 
+// RecordKeyUsage 记录一次受管 Build API key 的使用时间与当日请求计数（按 UTC 自然日自动归零）
+func (g *BuildGuard) RecordKeyUsage(keyID string) {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now().UTC()
+	today := now.Format("2006-01-02")
+	for _, key := range g.keys {
+		if key.ID == keyID {
+			if key.LastUsedAt == nil || key.LastUsedAt.UTC().Format("2006-01-02") != today {
+				key.RequestsToday = 0
+			}
+			key.RequestsToday++
+			ts := now
+			key.LastUsedAt = &ts
+			g.saveLocked()
+			return
+		}
+	}
+}
+
+// PrepareGenerateRequest 在进入账户队列之前执行 Build Safe Mode 路由标准化、密钥权限校验与 Safe Chat 工具剥离/拦截
+func (g *BuildGuard) PrepareGenerateRequest(ctx context.Context, request GenerateRequest) (GenerateRequest, error) {
+	prefixProfile := BuildProfileFromContext(ctx)
+	route := ResolveBuildModelRoute("", request.Model)
+	profile := route.Profile
+	if prefixProfile == BuildProfileCodingAgent {
+		profile = BuildProfileCodingAgent
+	} else if prefixProfile == BuildProfileSafeChat && profile != BuildProfileCodingAgent {
+		profile = BuildProfileSafeChat
+	}
+
+	if prefixProfile == BuildProfileSafeChat && !IsAssistantModelID(request.Model) && strings.TrimSpace(request.Model) != "" {
+		request.Model = strings.TrimPrefix(strings.TrimSpace(request.Model), "models/") + assistantModelSuffix
+	} else if prefixProfile == BuildProfileCodingAgent && !IsAssistantModelID(request.Model) && strings.TrimSpace(request.Model) != "" {
+		request.Model = strings.TrimPrefix(strings.TrimSpace(request.Model), "models/") + assistantAgentModelSuffix
+	}
+
+	buildKey := BuildKeyFromContext(ctx)
+	keyName := ""
+	if buildKey != nil {
+		keyName = buildKey.Name
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if profile == BuildProfilePlayground {
+		if buildKey != nil && buildKey.Scope == BuildKeyScopeBuildOnly {
+			msg := fmt.Sprintf("API key %q is scoped to Build only. Use a -build model, /build/v1 prefix, or a Hybrid key for Playground.", buildKey.Name)
+			g.appendEventLocked("warn", "auth", "", "", keyName, profile, msg)
+			g.saveLocked()
+			return request, &BuildGuardError{Status: http.StatusForbidden, Code: "build_only_key_scope", Message: msg}
+		}
+		return request, nil
+	}
+
+	if !g.config.Enabled {
+		if prefixProfile != BuildProfilePlayground {
+			msg := "Build Safe Mode is currently disabled. Enable it in the Build console tab first."
+			g.appendEventLocked("warn", "auth", "", "", keyName, profile, msg)
+			g.saveLocked()
+			return request, &BuildGuardError{Status: http.StatusForbidden, Code: "build_mode_disabled", Message: msg}
+		}
+		return request, nil
+	}
+
+	if g.config.StrictIsolation && buildKey == nil {
+		msg := "Strict Build isolation is enabled. Use a Hybrid or Build-only API key (bld_...) for Build routes."
+		g.appendEventLocked("warn", "auth", "", "", keyName, profile, msg)
+		g.saveLocked()
+		return request, &BuildGuardError{Status: http.StatusForbidden, Code: "build_key_required", Message: msg}
+	}
+
+	if profile == BuildProfileCodingAgent && buildKey != nil && !buildKey.AllowCodingAgent {
+		msg := fmt.Sprintf("API key %q is restricted to Safe Chat. Enable Coding Agent on this key or use -build instead of -build-agent.", buildKey.Name)
+		g.appendEventLocked("warn", "auth", "", "", keyName, profile, msg)
+		g.saveLocked()
+		return request, &BuildGuardError{Status: http.StatusForbidden, Code: "coding_agent_not_allowed", Message: msg}
+	}
+
+	if profile == BuildProfileSafeChat && len(request.Tools.Functions) > 0 && request.Tools.ToolConfig.Mode != "none" {
+		if g.config.SafeChatToolPolicy == SafeChatToolReject {
+			msg := "Safe Chat (-build) blocks client tools; switch to -build-agent or /build/agent/v1, or set Safe Chat tool policy to strip."
+			g.appendEventLocked("warn", "profile", "", "", keyName, profile, msg)
+			g.saveLocked()
+			return request, &BuildGuardError{Status: http.StatusBadRequest, Code: "safe_chat_tools_blocked", Message: msg}
+		}
+		strippedCount := len(request.Tools.Functions)
+		request.Tools.Functions = nil
+		request.Tools.ToolConfig.Mode = "none"
+		request.Tools.ToolConfig.AllowedFunctionNames = nil
+		g.appendEventLocked("info", "profile", "", "", keyName, profile, fmt.Sprintf("Stripped %d client tool declaration(s) for Safe Chat (-build)", strippedCount))
+		g.saveLocked()
+	}
+
+	return request, nil
+}
+
+// migrateLegacyBuildGuardConfig 把旧版本未对齐的 Maximum / Balanced 预设配置迁移至与 UI 一致的统一预设
+func migrateLegacyBuildGuardConfig(cfg *BuildGuardConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	if cfg.Preset == BuildPresetMaximum &&
+		cfg.MinDelaySec == 12 &&
+		cfg.JitterSec == 16 &&
+		cfg.HourlyLimitPerAccount == 15 &&
+		cfg.DailyLimitPerAccount == 60 &&
+		cfg.AppletRotateTrajectories == 12 &&
+		cfg.AppletRotateHours == 24 &&
+		cfg.MinAppletCreateIntervalMinutes == 180 {
+		cfg.ApplyPreset(BuildPresetMaximum)
+		return true
+	}
+	if cfg.Preset == BuildPresetBalanced &&
+		cfg.MinDelaySec == 6 &&
+		cfg.JitterSec == 8 &&
+		cfg.HourlyLimitPerAccount == 30 &&
+		cfg.DailyLimitPerAccount == 120 &&
+		cfg.AppletRotateTrajectories == 24 &&
+		cfg.AppletRotateHours == 48 &&
+		cfg.MinAppletCreateIntervalMinutes == 90 {
+		cfg.ApplyPreset(BuildPresetBalanced)
+		return true
+	}
+	return false
+}
+
 // ClearEvents 清空 Build 安全事件日志（保持空切片避免 JSON 序列化为 null）
 func (g *BuildGuard) ClearEvents() {
 	g.mu.Lock()
@@ -1067,10 +1216,14 @@ func (g *BuildGuard) Snapshot(poolAccounts []BuildAccountSummary) map[string]any
 		accountList = append(accountList, *policy)
 	}
 	activeKeys, hybridKeys, buildOnlyKeys := 0, 0, 0
+	todayKey := now.Format("2006-01-02")
 	keysCopy := make([]BuildAPIKey, 0, len(g.keys))
 	for _, key := range g.keys {
 		copied := *key
 		copied.AllowedAccounts = cloneNonNilStrings(key.AllowedAccounts)
+		if copied.LastUsedAt == nil || copied.LastUsedAt.UTC().Format("2006-01-02") != todayKey {
+			copied.RequestsToday = 0
+		}
 		keysCopy = append(keysCopy, copied)
 		if key.Enabled {
 			activeKeys++

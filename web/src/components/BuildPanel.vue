@@ -17,6 +17,7 @@ type BuildSection = 'overview' | 'accounts' | 'keys' | 'guardrails' | 'events'
 const props = defineProps<{
   state: BuildStateSnapshot | null
   models: Model[]
+  serviceState?: 'unavailable' | 'running' | 'launching' | 'stopping' | 'stopped' | undefined
   loading: boolean
   error: string
 }>()
@@ -24,6 +25,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   refresh: []
   updated: [snapshot: BuildStateSnapshot]
+  startService: []
   notice: [message: string, tone: 'success' | 'error']
 }>()
 
@@ -266,8 +268,10 @@ async function toggleMaster(): Promise<void> {
             v-else-if="activeSection === 'keys'"
             :state="safeState"
             :models="models"
+            :service-state="serviceState"
             @updated="handleUpdated"
             @refresh="emit('refresh')"
+            @start-service="emit('startService')"
             @notice="(msg, tone) => emit('notice', msg, tone)"
           />
           <BuildGuardrailsSection

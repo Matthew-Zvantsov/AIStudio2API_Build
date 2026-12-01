@@ -24,11 +24,13 @@ import UiSelect from '@/components/UiSelect.vue'
 const props = defineProps<{
   state: BuildStateSnapshot
   models: Model[]
+  serviceState?: 'unavailable' | 'running' | 'launching' | 'stopping' | 'stopped' | undefined
 }>()
 
 const emit = defineEmits<{
   updated: [snapshot: BuildStateSnapshot]
   refresh: []
+  startService: []
   notice: [message: string, tone: 'success' | 'error']
 }>()
 
@@ -48,6 +50,13 @@ const accounts = computed<BuildAccountState[]>(() =>
 )
 
 const baseModelOptions = computed(() => resolveBuildBaseModels(props.models))
+const serviceRunning = computed(() => props.serviceState === 'running')
+const catalogReady = computed(() => serviceRunning.value && baseModelOptions.value.length > 0)
+const baseModelPlaceholderLabel = computed(() => {
+  if (props.serviceState === 'launching') return 'Starting service & loading models...'
+  if (props.serviceState === 'running') return 'Loading catalog models...'
+  return 'Start generation service to load models'
+})
 
 // Create / edit key form state
 const creatingKey = ref(false)
@@ -65,12 +74,12 @@ const keyForm = reactive({
 const selectedKeyId = ref('')
 const selectedClient = ref<BuildClientId>('opencode')
 const addressingMode = ref<BuildAddressingMode>('unified_suffix')
-const selectedBaseModel = ref(baseModelOptions.value[0]?.id ?? 'gemini-2.5-pro')
+const selectedBaseModel = ref(baseModelOptions.value[0]?.id ?? '')
 
 // Route test state
 const testKeyId = ref('')
 const testPathname = ref('/v1/chat/completions')
-const testModel = ref(`${selectedBaseModel.value}-build`)
+const testModel = ref(selectedBaseModel.value ? `${selectedBaseModel.value}-build` : '')
 const testHasClientTools = ref(false)
 const testingRoute = ref(false)
 const testResult = ref<BuildRouteTestResult | null>(null)
@@ -78,9 +87,9 @@ const testError = ref('')
 const testModelDirty = ref(false)
 
 watch(
-  baseModelOptions,
-  (options) => {
-    const effective = resolveEffectiveBaseModel(selectedBaseModel.value, options)
+  [baseModelOptions, serviceRunning],
+  ([options, running]) => {
+    const effective = running ? resolveEffectiveBaseModel(selectedBaseModel.value, options) : ''
     if (selectedBaseModel.value !== effective) {
       selectedBaseModel.value = effective
     }
@@ -90,16 +99,21 @@ watch(
 
 watch(selectedBaseModel, (nextModel) => {
   if (!testModelDirty.value) {
-    testModel.value =
-      testPathname.value.startsWith('/build') ? nextModel : `${nextModel}-build`
+    testModel.value = !nextModel
+      ? ''
+      : testPathname.value.startsWith('/build')
+        ? nextModel
+        : `${nextModel}-build`
   }
 })
 
 watch(testPathname, (nextPath) => {
   if (!testModelDirty.value) {
-    testModel.value = nextPath.startsWith('/build')
-      ? selectedBaseModel.value
-      : `${selectedBaseModel.value}-build`
+    testModel.value = !selectedBaseModel.value
+      ? ''
+      : nextPath.startsWith('/build')
+        ? selectedBaseModel.value
+        : `${selectedBaseModel.value}-build`
   }
 })
 
@@ -135,8 +149,9 @@ const snippet = computed(() =>
     client: selectedClient.value,
     mode: addressingMode.value,
     origin: origin.value,
-    baseModel: selectedBaseModel.value,
+    baseModel: catalogReady.value ? selectedBaseModel.value : '',
     key: selectedKey.value,
+    safeChatToolPolicy: props.state.config.safe_chat_tool_policy,
   }),
 )
 
@@ -231,13 +246,21 @@ async function deleteKey(item: BuildApiKey): Promise<void> {
 }
 
 async function runRouteTest(): Promise<void> {
+  const modelValue =
+    testModel.value.trim() ||
+    (selectedBaseModel.value ? `${selectedBaseModel.value}-build` : '')
+  if (!modelValue) {
+    testResult.value = null
+    testError.value = 'Start the generation service or enter a model name to test a route.'
+    return
+  }
   testingRoute.value = true
   testError.value = ''
   try {
     const result = await api.testBuildRoute({
       ...(testKeyId.value ? { key_id: testKeyId.value } : {}),
       pathname: testPathname.value,
-      model: testModel.value.trim() || `${selectedBaseModel.value}-build`,
+      model: modelValue,
       has_client_tools: testHasClientTools.value,
     })
     testResult.value = result
@@ -437,6 +460,38 @@ async function runRouteTest(): Promise<void> {
       </div>
 
       <div class="space-y-4 px-5 py-4">
+        <div
+          v-if="!catalogReady"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+        >
+          <div class="flex min-w-0 flex-1 items-center gap-2">
+            <UiIcon name="warning" :size="14" class="shrink-0 text-amber-300" />
+            <span>
+              {{
+                serviceState === 'launching'
+                  ? 'Starting generation service and fetching your live model catalog...'
+                  : serviceState === 'running'
+                    ? 'Waiting for live model catalog from your connected Google account.'
+                    : 'Start the generation service to load your live model catalog before choosing a base model or copying a client config.'
+              }}
+            </span>
+          </div>
+          <button
+            v-if="serviceState === 'stopped' || serviceState === 'launching'"
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded bg-amber-500/20 px-3 py-1 text-xs font-medium text-amber-100 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-60"
+            :disabled="serviceState === 'launching'"
+            @click="emit('startService')"
+          >
+            <UiIcon
+              :name="serviceState === 'launching' ? 'spinner' : 'play'"
+              :size="12"
+              :class="serviceState === 'launching' ? 'animate-spin' : ''"
+            />
+            <span>{{ serviceState === 'launching' ? 'Starting...' : 'Start service' }}</span>
+          </button>
+        </div>
+
         <div class="grid gap-3 md:grid-cols-3">
           <div>
             <label class="mb-1 block text-xs text-gray-400">API key</label>
@@ -456,9 +511,13 @@ async function runRouteTest(): Promise<void> {
             <label class="mb-1 block text-xs text-gray-400">Base model</label>
             <UiSelect
               v-model="selectedBaseModel"
-              class="w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-xs text-gray-200 focus:border-blue-500 focus:outline-none"
+              :disabled="!catalogReady"
+              class="w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-xs text-gray-200 focus:border-blue-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               aria-label="Base model"
             >
+              <option v-if="!catalogReady" value="" disabled>
+                {{ baseModelPlaceholderLabel }}
+              </option>
               <option v-for="model in baseModelOptions" :key="model.id" :value="model.id">
                 {{ model.id }} — {{ model.name }}
               </option>
@@ -502,13 +561,17 @@ async function runRouteTest(): Promise<void> {
             <div class="flex flex-wrap items-center gap-2 text-xs">
               <span class="font-medium text-white">{{ snippet.title }}</span>
               <span class="font-mono text-[11px] text-gray-500">{{ snippet.filename }}</span>
-              <span class="font-mono text-[11px] text-blue-400 [font-variant-ligatures:none]">
+              <span
+                class="font-mono text-[11px] [font-variant-ligatures:none]"
+                :class="catalogReady ? 'text-blue-400' : 'text-amber-300'"
+              >
                 {{ snippet.modelId }}
               </span>
             </div>
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 rounded border border-line-strong bg-panel px-2.5 py-1 text-xs font-medium text-gray-200 transition hover:text-white"
+              :disabled="!catalogReady"
+              class="inline-flex items-center gap-1.5 rounded border border-line-strong bg-panel px-2.5 py-1 text-xs font-medium text-gray-200 transition hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
               @click="copyText(snippet.code, snippet.title)"
             >
               <UiIcon name="copy" :size="12" />
@@ -573,7 +636,8 @@ async function runRouteTest(): Promise<void> {
               id="build-route-test-model"
               v-model="testModel"
               type="text"
-              class="w-full rounded-md border border-line bg-canvas px-3 py-1.5 font-mono text-xs text-white focus:border-blue-500 focus:outline-none [font-variant-ligatures:none]"
+              placeholder="e.g. gemini-4-neon-build"
+              class="w-full rounded-md border border-line bg-canvas px-3 py-1.5 font-mono text-xs text-white placeholder:text-gray-600 focus:border-blue-500 focus:outline-none [font-variant-ligatures:none]"
               @input="testModelDirty = true"
             />
           </div>

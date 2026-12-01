@@ -166,8 +166,8 @@ test('evaluateBuildGuard enforces opt-in, safe_chat tool policy, coding_agent pe
   assert.equal(blockedAgent.allowed, false)
   assert.equal(blockedAgent.code, 'coding_agent_not_allowed')
 
-  // 2. Safe Chat rejects client tools in maximum protection preset
-  const blockedTools = evaluateBuildGuard({
+  // 2. Safe Chat strips tools by default in unified Maximum Protection preset
+  const strippedDefault = evaluateBuildGuard({
     route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build'),
     auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridAgent },
     config: cfg,
@@ -176,21 +176,21 @@ test('evaluateBuildGuard enforces opt-in, safe_chat tool policy, coding_agent pe
     contextBytes: 4096,
     nowMs,
   })
-  assert.equal(blockedTools.allowed, false)
-  assert.equal(blockedTools.code, 'safe_chat_tools_blocked')
+  assert.equal(strippedDefault.allowed, true)
+  assert.equal(strippedDefault.stripClientTools, true)
 
-  // 3. Safe Chat strips tools when policy is "strip"
-  const strippedTools = evaluateBuildGuard({
+  // 3. Safe Chat rejects tools when policy is explicitly set to "reject"
+  const blockedTools = evaluateBuildGuard({
     route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build'),
     auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridAgent },
-    config: { ...cfg, safe_chat_tool_policy: 'strip' },
+    config: { ...cfg, safe_chat_tool_policy: 'reject' },
     accounts: [makeAccount()],
     hasClientTools: true,
     contextBytes: 4096,
     nowMs,
   })
-  assert.equal(strippedTools.allowed, true)
-  assert.equal(strippedTools.stripClientTools, true)
+  assert.equal(blockedTools.allowed, false)
+  assert.equal(blockedTools.code, 'safe_chat_tools_blocked')
 
   // 4. Rejects if no account has manual build_enabled opt-in
   const noOptIn = evaluateBuildGuard({
@@ -230,8 +230,8 @@ test('evaluateBuildGuard enforces opt-in, safe_chat tool policy, coding_agent pe
     randomUnit: () => 0.5,
   })
   assert.equal(paced.allowed, true)
-  // min_delay_sec (12) + round(0.5 * 16) (8) = 20s -> 20s - 5s = 15000ms
-  assert.equal(paced.waitMs, 15000)
+  // min_delay_sec (25) + round(0.5 * 20) (10) = 35s -> 35s - 5s = 30000ms
+  assert.equal(paced.waitMs, 30000)
 })
 
 test('applet rotation respects minimum creation interval cooldown and circuit breaker quarantines on 403', () => {
@@ -245,11 +245,11 @@ test('applet rotation respects minimum creation interval cooldown and circuit br
   const blocked = shouldRotateAppletForAccount(recentApplet, cfg, nowMs)
   assert.equal(blocked.rotate, false)
   assert.equal(blocked.blockedByCooldown, true)
-  assert.ok(blocked.cooldownRemainingMin >= 149)
+  assert.ok(blocked.cooldownRemainingMin >= 29)
 
   const oldApplet = makeAccount({
-    applet_created_at: new Date(nowMs - 200 * 60 * 1000).toISOString(),
-    trajectories_count: 12,
+    applet_created_at: new Date(nowMs - 90 * 60 * 1000).toISOString(),
+    trajectories_count: 25,
   })
   const ready = shouldRotateAppletForAccount(oldApplet, cfg, nowMs)
   assert.equal(ready.rotate, true)
@@ -260,12 +260,12 @@ test('applet rotation respects minimum creation interval cooldown and circuit br
 
   const cbMalformed1 = evaluateCircuitBreaker(oldApplet, cfg, 'malformed_function_call')
   assert.equal(cbMalformed1.shouldQuarantine, false)
-  const cbMalformed3 = evaluateCircuitBreaker(
-    makeAccount({ consecutive_failures: 2 }),
+  const cbMalformed2 = evaluateCircuitBreaker(
+    makeAccount({ consecutive_failures: 1 }),
     cfg,
     'malformed_function_call',
   )
-  assert.equal(cbMalformed3.shouldQuarantine, true)
+  assert.equal(cbMalformed2.shouldQuarantine, true)
 
   const nextTitle = pickNaturalAppletTitle('Workspace Notes', 0)
   assert.notEqual(nextTitle, 'Workspace Notes')
@@ -280,7 +280,7 @@ test('validateBuildConfigPatch rejects invalid ranges and inconsistent daily/hou
   const good = validateBuildConfigPatch(base, { preset: 'balanced', enabled: true })
   assert.equal(good.ok, true)
   if (good.ok) {
-    assert.equal(good.config.hourly_limit_per_account, 30)
+    assert.equal(good.config.hourly_limit_per_account, 20)
     assert.equal(good.config.safe_chat_tool_policy, 'strip')
   }
 })

@@ -33,11 +33,9 @@ export interface GeneratedClientSnippet {
   code: string
 }
 
-export const DEFAULT_BUILD_BASE_MODELS: readonly BuildBaseModelOption[] = [
-  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
-  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
-  { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash-Lite' },
-]
+export const MISSING_BASE_MODEL_PLACEHOLDER = '<START_SERVICE_TO_SELECT_MODEL>'
+
+export const DEFAULT_BUILD_BASE_MODELS: readonly BuildBaseModelOption[] = []
 
 export const BUILD_CLIENTS: readonly BuildClientDefinition[] = [
   {
@@ -129,7 +127,7 @@ function formatFallbackModelName(id: string): string {
  * Resolves the selectable base models for Build Safe Mode client configuration:
  * 1. Build-capable catalog models (`capabilities.code_assistant === true` or base IDs derived from `-build` / `-build-agent` catalog entries)
  * 2. Fallback to chat-capable non-suffixed models (`methods.includes('generateContent')` excluding media/live/transcription models)
- * 3. Fallback to default Gemini 2.5 base models when catalog is empty
+ * 3. Returns an empty list when the live catalog is empty so the UI disables model selection until the service starts
  */
 export function resolveBuildBaseModels(models: readonly Model[]): BuildBaseModelOption[] {
   const safeModels = Array.isArray(models) ? models : []
@@ -181,18 +179,19 @@ export function resolveBuildBaseModels(models: readonly Model[]): BuildBaseModel
     return [...chatFallbacks.values()]
   }
 
-  return DEFAULT_BUILD_BASE_MODELS.map((item) => ({ ...item }))
+  return []
 }
 
 export function resolveEffectiveBaseModel(
   selectedBaseModel: string,
   options: readonly BuildBaseModelOption[],
 ): string {
+  if (options.length === 0) return ''
   const normalized = stripBuildSuffix(normalizeModelId(selectedBaseModel))
   if (normalized && options.some((item) => item.id === normalized)) {
     return normalized
   }
-  return options[0]?.id ?? DEFAULT_BUILD_BASE_MODELS[0]!.id
+  return options[0]?.id ?? ''
 }
 
 export function generateBuildClientSnippet(params: {
@@ -202,10 +201,12 @@ export function generateBuildClientSnippet(params: {
   baseModel: string
   key: BuildApiKey | null
   useAgentProfile?: boolean
+  safeChatToolPolicy?: 'reject' | 'strip'
 }): GeneratedClientSnippet {
   const origin = params.origin.replace(/\/+$/, '') || 'http://127.0.0.1:3000'
-  const cleanBaseModel =
-    stripBuildSuffix(normalizeModelId(params.baseModel)) || DEFAULT_BUILD_BASE_MODELS[0]!.id
+  const cleanBaseModel = stripBuildSuffix(normalizeModelId(params.baseModel))
+  const hasRealModel = cleanBaseModel.length > 0
+  const displayBaseModel = hasRealModel ? cleanBaseModel : MISSING_BASE_MODEL_PLACEHOLDER
   const clientDef = BUILD_CLIENTS.find((c) => c.id === params.client) ?? BUILD_CLIENTS[0]!
   const allowAgent = params.key ? params.key.allow_coding_agent : clientDef.defaultAgentProfile
   const wantAgent =
@@ -220,12 +221,24 @@ export function generateBuildClientSnippet(params: {
 
   const openAiBaseUrl = isDedicated ? `${origin}${routePrefix}/v1` : `${origin}/v1`
   const anthropicBaseUrl = isDedicated ? `${origin}${routePrefix}` : origin
-  const effectiveModelId = isDedicated ? cleanBaseModel : `${cleanBaseModel}${routeSuffix}`
+  const effectiveModelId = !hasRealModel
+    ? MISSING_BASE_MODEL_PLACEHOLDER
+    : isDedicated
+      ? cleanBaseModel
+      : `${cleanBaseModel}${routeSuffix}`
 
   const profileLabel = wantAgent ? 'Coding Agent' : 'Safe Chat'
-  const scopeNote = params.key
+  let scopeNote = params.key
     ? `Key "${params.key.name}" (${params.key.scope === 'build_only' ? 'Build only' : 'Hybrid'}, ${params.key.allow_coding_agent ? 'Coding Agent enabled' : 'Safe Chat only'})`
     : 'Select or generate a Build key to embed its secret automatically.'
+  if (!hasRealModel) {
+    scopeNote = 'Start the generation service to load your real catalog models before copying this config.'
+  } else if (clientDef.defaultAgentProfile && !wantAgent) {
+    scopeNote +=
+      params.safeChatToolPolicy === 'reject'
+        ? ' · Warning: Safe Chat policy is set to Reject (400) — coding CLIs send tools on every turn.'
+        : ' · Safe Chat will automatically strip CLI client tools so chats stay text-only.'
+  }
 
   if (params.client === 'opencode') {
     const code = JSON.stringify(
@@ -241,7 +254,7 @@ export function generateBuildClientSnippet(params: {
             },
             models: {
               [effectiveModelId]: {
-                name: `${cleanBaseModel} (${profileLabel})`,
+                name: `${displayBaseModel} (${profileLabel})`,
               },
             },
           },

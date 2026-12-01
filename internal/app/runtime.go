@@ -2351,6 +2351,8 @@ func (service *trackedService) Generate(ctx context.Context, request aistudio.Ge
 	generationStartedAt := time.Now()
 	model, config, suffixErr := aistudio.ApplyModelSuffix(service.mappedModel(request.Model), request.Config)
 	request.Model, request.Config = model, config
+	preparedRequest, guardErr := aistudio.DefaultBuildGuard().PrepareGenerateRequest(ctx, request)
+	request = preparedRequest
 	api.SetAccessLogTarget(ctx, request.Model, "")
 	api.SetAccessLogGenerationConfig(ctx, request.Config)
 	api.SetAccessLogGenerationInput(ctx, request)
@@ -2358,6 +2360,10 @@ func (service *trackedService) Generate(ctx context.Context, request aistudio.Ge
 	request.Contents = aistudio.DropUnsupportedAssistantMedia(request.Contents)
 	request.Model = service.catalogModelID(ctx, request.Model)
 	requestCtx, cancel, err := service.dataRequestContext(ctx)
+	if err == nil && guardErr != nil {
+		err = guardErr
+		cancel()
+	}
 	if err == nil && suffixErr != nil {
 		err = suffixErr
 		cancel()
