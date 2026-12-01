@@ -1,0 +1,5 @@
+{
+  "name": "AIStudio2API",
+  "description": "Local AI Studio console and API gateway web interface for managing accounts, models, usage analytics, and playground prompts.",
+  "requestFramePermissions": []
+}

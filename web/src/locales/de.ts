@@ -2479,6 +2479,7 @@ export const messages: Record<TranslationKey, string> = {
   'theme.light': 'Hell',
   'theme.dark': 'Dunkel',
   'nav.access': 'Anbindung',
+  'nav.build': 'Build Safe Mode',
   'section.access.title': 'Anbindung',
   'access.nav.start': 'Schnellstart',
   'access.nav.clients': 'Clients',

@@ -8,6 +8,7 @@ import type {
   AccountTask,
   AdminEvent,
   AdminLog,
+  BuildStateSnapshot,
   Cooldown,
   Model,
   RequestSummary,
@@ -30,6 +31,7 @@ const cooldowns = ref<Cooldown[]>([])
 // requests 是页面打开以来的请求，最近开始的在前，每次变化替换整个数组
 const requests = shallowRef<RequestSummary[]>([])
 const config = ref<ServiceConfig | null>(null)
+const buildState = ref<BuildStateSnapshot | null>(null)
 // models 是公开 API 中提供的模型，API 试用页与接入页只列出它们
 const models = computed(() =>
   catalogModels.value.filter((model) => apiVisible(model, config.value)),
@@ -46,8 +48,16 @@ const loading = reactive({
   requests: true,
   cooldowns: true,
   config: true,
+  build: true,
 })
-const errors = reactive({ accounts: '', models: '', requests: '', cooldowns: '', config: '' })
+const errors = reactive({
+  accounts: '',
+  models: '',
+  requests: '',
+  cooldowns: '',
+  config: '',
+  build: '',
+})
 // pendingDelete 为撤销时限内尚未提交的账户删除
 const pendingDelete = shallowRef<{ accounts: Account[]; timer: number } | null>(null)
 const deletingAccounts = ref(new Set<string>())
@@ -166,6 +176,18 @@ async function loadConfig(): Promise<void> {
     errors.config = errorText(error)
   } finally {
     loading.config = false
+  }
+}
+
+async function loadBuildState(): Promise<void> {
+  loading.build = buildState.value === null
+  errors.build = ''
+  try {
+    buildState.value = await api.buildState()
+  } catch (error) {
+    errors.build = errorText(error)
+  } finally {
+    loading.build = false
   }
 }
 
@@ -381,6 +403,11 @@ function handleAdminEvent(event: AdminEvent): void {
     accountTasks.value = event.data.tasks
     return
   }
+  if (event.type === 'build') {
+    buildState.value = event.data
+    loading.build = false
+    return
+  }
   requests.value = upsertRequest(requests.value, event.data)
 }
 
@@ -393,6 +420,7 @@ function startConsole(): void {
     loading.requests = false
   })
   void loadConfig()
+  void loadBuildState()
   api.updateStatus().then(
     (value) => (update.value = value),
     () => undefined,
@@ -426,6 +454,7 @@ export function useConsole() {
     cooldowns,
     requests,
     config,
+    buildState,
     update,
     loading,
     errors,
@@ -438,6 +467,7 @@ export function useConsole() {
     closeNotice,
     loadAccountData,
     loadRequestData,
+    loadBuildState,
     updateAccount,
     deleteAccounts,
     undoDelete,

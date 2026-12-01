@@ -3401,6 +3401,14 @@ func (p *AccountPool) tryAcquireLocked(selection AccountSelection, now time.Time
 		if !selection.anyState && (!account.Config.Enabled || account.State != AccountReady) {
 			continue
 		}
+		if buildGuard := DefaultBuildGuard(); buildGuard.Config().Enabled {
+			if candidate.channel == ChannelAssistant && !buildGuard.IsAccountBuildAllowed(account.ID) {
+				continue
+			}
+			if candidate.channel != ChannelAssistant && buildGuard.IsAccountBuildOnly(account.ID) {
+				continue
+			}
+		}
 		if selection.ModelID != "" && !p.channelSupportsLocked(account, candidate.channel, selection) {
 			continue
 		}

@@ -500,7 +500,11 @@ func (c *Client) createAssistantApplet(ctx context.Context, lease *AccountLease,
 	if err != nil {
 		return "", err
 	}
-	binding := assistantAppletTitle
+	appletTitle := assistantAppletTitle
+	if DefaultBuildGuard().Config().Enabled {
+		appletTitle = PickNaturalAppletTitle("")
+	}
+	binding := appletTitle
 	if prompt != "" {
 		binding += " " + prompt
 	}
@@ -509,7 +513,7 @@ func (c *Client) createAssistantApplet(ctx context.Context, lease *AccountLease,
 		keyField = key
 	}
 	raw, err := c.assistantProtectedRPC(ctx, accountID, "CreateApplet",
-		[]any{nil, []any{assistantAppletTitle, assistantAppletDescription, prompt, nil, "default"}, nil, nil, int64(1), keyField, nil, nil},
+		[]any{nil, []any{appletTitle, assistantAppletDescription, prompt, nil, "default"}, nil, nil, int64(1), keyField, nil, nil},
 		AppletProtectedRequest{Model: model, Binding: binding, ProofField: 8})
 	if err != nil {
 		return "", err
@@ -523,7 +527,7 @@ func (c *Client) createAssistantApplet(ctx context.Context, lease *AccountLease,
 	}
 	c.assistants.put(accountID, opened)
 	c.assistantCompanion(ctx, accountID, MakerSuiteRPCBase, "StoreRecentApplet",
-		[]any{[]any{assistantTimestamp(clicked), nil, appletReference(opened.applet), assistantAppletTitle, assistantAppletDescription}})
+		[]any{[]any{assistantTimestamp(clicked), nil, appletReference(opened.applet), appletTitle, assistantAppletDescription}})
 	return opened.applet, nil
 }
 

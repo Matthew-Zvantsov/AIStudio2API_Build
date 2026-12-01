@@ -2483,6 +2483,7 @@ export const messages: Record<TranslationKey, string> = {
   'theme.light': 'Clair',
   'theme.dark': 'Sombre',
   'nav.access': 'Intégration',
+  'nav.build': 'Mode Build sécurisé',
   'section.access.title': 'Guide d’intégration',
   'access.nav.start': 'Démarrage rapide',
   'access.nav.clients': 'Clients',

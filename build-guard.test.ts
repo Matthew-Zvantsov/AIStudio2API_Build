@@ -1,0 +1,286 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  createDefaultBuildConfig,
+  evaluateBuildGuard,
+  evaluateCircuitBreaker,
+  filterVisibleModelsForClient,
+  generateBuildKeySecret,
+  maskApiKey,
+  parseModelAndRoute,
+  pickNaturalAppletTitle,
+  resolveApiKeyAuth,
+  shouldRotateAppletForAccount,
+  validateBuildConfigPatch,
+  type BuildAccountState,
+  type BuildApiKey,
+  type SimpleModel,
+} from './build-guard'
+
+const sampleModels: SimpleModel[] = [
+  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', methods: ['generateContent', 'countTokens'] },
+  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', methods: ['generateContent', 'countTokens'] },
+  {
+    id: 'imagen-3.0-generate-002',
+    name: 'Imagen 3',
+    methods: ['predict'],
+    capabilities: { image_generation: true },
+  },
+]
+
+function makeAccount(overrides: Partial<BuildAccountState> = {}): BuildAccountState {
+  return {
+    account_id: 'acc-1',
+    label: 'builder@example.com',
+    account_enabled: true,
+    account_state: 'ready',
+    build_enabled: true,
+    build_only: false,
+    quarantined: false,
+    quarantine_reason: '',
+    requests_last_hour: 0,
+    requests_today: 0,
+    steps_last_5m: 0,
+    consecutive_failures: 0,
+    applet_id: 'applet-1',
+    applet_title: 'Workspace Notes',
+    applet_created_at: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
+    trajectories_count: 2,
+    request_timestamps_ms: [],
+    agent_step_timestamps_ms: [],
+    ...overrides,
+  }
+}
+
+function makeKey(overrides: Partial<BuildApiKey> = {}): BuildApiKey {
+  return {
+    id: 'key-1',
+    name: 'OpenCode Hybrid',
+    key: generateBuildKeySecret(),
+    scope: 'hybrid',
+    allow_coding_agent: true,
+    allow_web_search: true,
+    enabled: true,
+    allowed_accounts: [],
+    created_at: new Date().toISOString(),
+    requests_today: 0,
+    ...overrides,
+  }
+}
+
+test('parseModelAndRoute resolves playground, -build, -build-agent, thinking suffixes, and URL prefixes', () => {
+  const regular = parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro(high)')
+  assert.equal(regular.profile, 'playground')
+  assert.equal(regular.baseModel, 'gemini-2.5-pro')
+  assert.equal(regular.thinkingSuffix, '(high)')
+
+  const safeChat = parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build(medium)')
+  assert.equal(safeChat.profile, 'safe_chat')
+  assert.equal(safeChat.baseModel, 'gemini-2.5-pro')
+  assert.equal(safeChat.thinkingSuffix, '(medium)')
+  assert.equal(safeChat.viaSuffix, 'build')
+
+  const agent = parseModelAndRoute('/v1/chat/completions', 'models/gemini-2.5-pro-build-agent(high)')
+  assert.equal(agent.profile, 'coding_agent')
+  assert.equal(agent.baseModel, 'gemini-2.5-pro')
+  assert.equal(agent.thinkingSuffix, '(high)')
+  assert.equal(agent.viaSuffix, 'build_agent')
+
+  const prefixSafe = parseModelAndRoute('/build/v1/chat/completions', 'gemini-2.5-pro')
+  assert.equal(prefixSafe.profile, 'safe_chat')
+  assert.equal(prefixSafe.viaPrefix, 'build_safe')
+  assert.equal(prefixSafe.strippedPathname, '/v1/chat/completions')
+
+  const prefixAgent = parseModelAndRoute('/build/agent/v1beta/models', 'gemini-2.5-flash')
+  assert.equal(prefixAgent.profile, 'coding_agent')
+  assert.equal(prefixAgent.viaPrefix, 'build_agent')
+  assert.equal(prefixAgent.strippedPathname, '/v1beta/models')
+})
+
+test('resolveApiKeyAuth & filterVisibleModelsForClient enforce standard, hybrid, and build_only scopes', () => {
+  const cfg = { ...createDefaultBuildConfig(), enabled: true, strict_isolation: true }
+  const hybridKey = makeKey({ scope: 'hybrid', allow_coding_agent: true })
+  const safeBuildOnly = makeKey({ id: 'key-2', name: 'Safe Only', scope: 'build_only', allow_coding_agent: false })
+
+  const stdAuth = resolveApiKeyAuth(['std-secret'], 'std-secret', [hybridKey, safeBuildOnly])
+  assert.equal(stdAuth.ok, true)
+  assert.equal(stdAuth.keyKind, 'standard')
+
+  // Standard key sees only Playground models when strict isolation is active
+  const stdModels = filterVisibleModelsForClient(sampleModels, stdAuth, '/v1/models', cfg)
+  assert.deepEqual(
+    stdModels.map((m) => m.id),
+    ['gemini-2.5-pro', 'gemini-2.5-flash', 'imagen-3.0-generate-002'],
+  )
+
+  // Hybrid key on /v1/models sees Playground + -build + -build-agent
+  const hybridAuth = resolveApiKeyAuth([hybridKey.key], 'std-secret', [hybridKey, safeBuildOnly])
+  assert.equal(hybridAuth.ok, true)
+  assert.equal(hybridAuth.keyKind, 'hybrid')
+  const hybridModels = filterVisibleModelsForClient(sampleModels, hybridAuth, '/v1/models', cfg)
+  assert.deepEqual(
+    hybridModels.map((m) => m.id),
+    [
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+      'imagen-3.0-generate-002',
+      'gemini-2.5-pro-build',
+      'gemini-2.5-pro-build-agent',
+      'gemini-2.5-flash-build',
+      'gemini-2.5-flash-build-agent',
+    ],
+  )
+
+  // Hybrid key on /build/v1/models sees clean base IDs without suffixes (excluding Imagen)
+  const prefixModels = filterVisibleModelsForClient(sampleModels, hybridAuth, '/build/v1/models', cfg)
+  assert.deepEqual(
+    prefixModels.map((m) => m.id),
+    ['gemini-2.5-pro', 'gemini-2.5-flash'],
+  )
+
+  // Build-only key without coding agent sees only -build on /v1/models
+  const buildOnlyAuth = resolveApiKeyAuth([safeBuildOnly.key], 'std-secret', [hybridKey, safeBuildOnly])
+  const buildOnlyModels = filterVisibleModelsForClient(sampleModels, buildOnlyAuth, '/v1/models', cfg)
+  assert.deepEqual(
+    buildOnlyModels.map((m) => m.id),
+    ['gemini-2.5-pro-build', 'gemini-2.5-flash-build'],
+  )
+})
+
+test('evaluateBuildGuard enforces opt-in, safe_chat tool policy, coding_agent permissions, quotas, and pacing', () => {
+  const nowMs = Date.now()
+  const cfg = { ...createDefaultBuildConfig(), enabled: true }
+  const hybridSafeOnly = makeKey({ scope: 'hybrid', allow_coding_agent: false })
+  const hybridAgent = makeKey({ id: 'key-agent', scope: 'hybrid', allow_coding_agent: true })
+
+  // 1. Safe-only key blocked from -build-agent
+  const blockedAgent = evaluateBuildGuard({
+    route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build-agent'),
+    auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridSafeOnly },
+    config: cfg,
+    accounts: [makeAccount()],
+    hasClientTools: true,
+    contextBytes: 4096,
+    nowMs,
+  })
+  assert.equal(blockedAgent.allowed, false)
+  assert.equal(blockedAgent.code, 'coding_agent_not_allowed')
+
+  // 2. Safe Chat rejects client tools in maximum protection preset
+  const blockedTools = evaluateBuildGuard({
+    route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build'),
+    auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridAgent },
+    config: cfg,
+    accounts: [makeAccount()],
+    hasClientTools: true,
+    contextBytes: 4096,
+    nowMs,
+  })
+  assert.equal(blockedTools.allowed, false)
+  assert.equal(blockedTools.code, 'safe_chat_tools_blocked')
+
+  // 3. Safe Chat strips tools when policy is "strip"
+  const strippedTools = evaluateBuildGuard({
+    route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build'),
+    auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridAgent },
+    config: { ...cfg, safe_chat_tool_policy: 'strip' },
+    accounts: [makeAccount()],
+    hasClientTools: true,
+    contextBytes: 4096,
+    nowMs,
+  })
+  assert.equal(strippedTools.allowed, true)
+  assert.equal(strippedTools.stripClientTools, true)
+
+  // 4. Rejects if no account has manual build_enabled opt-in
+  const noOptIn = evaluateBuildGuard({
+    route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build'),
+    auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridAgent },
+    config: cfg,
+    accounts: [makeAccount({ build_enabled: false })],
+    hasClientTools: false,
+    contextBytes: 4096,
+    nowMs,
+  })
+  assert.equal(noOptIn.allowed, false)
+  assert.equal(noOptIn.code, 'no_build_accounts_enabled')
+
+  // 5. Enforces Coding Agent 5-minute burst cap
+  const burstLimited = evaluateBuildGuard({
+    route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build-agent'),
+    auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridAgent },
+    config: cfg,
+    accounts: [makeAccount({ steps_last_5m: 6 })],
+    hasClientTools: true,
+    contextBytes: 4096,
+    nowMs,
+  })
+  assert.equal(burstLimited.allowed, false)
+  assert.equal(burstLimited.status, 429)
+
+  // 6. Calculates deterministic pacing + jitter delay
+  const paced = evaluateBuildGuard({
+    route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build'),
+    auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridAgent },
+    config: cfg,
+    accounts: [makeAccount({ last_build_request_at: new Date(nowMs - 5000).toISOString() })],
+    hasClientTools: false,
+    contextBytes: 4096,
+    nowMs,
+    randomUnit: () => 0.5,
+  })
+  assert.equal(paced.allowed, true)
+  // min_delay_sec (12) + round(0.5 * 16) (8) = 20s -> 20s - 5s = 15000ms
+  assert.equal(paced.waitMs, 15000)
+})
+
+test('applet rotation respects minimum creation interval cooldown and circuit breaker quarantines on 403', () => {
+  const nowMs = Date.now()
+  const cfg = createDefaultBuildConfig()
+
+  const recentApplet = makeAccount({
+    applet_created_at: new Date(nowMs - 30 * 60 * 1000).toISOString(),
+    trajectories_count: 50,
+  })
+  const blocked = shouldRotateAppletForAccount(recentApplet, cfg, nowMs)
+  assert.equal(blocked.rotate, false)
+  assert.equal(blocked.blockedByCooldown, true)
+  assert.ok(blocked.cooldownRemainingMin >= 149)
+
+  const oldApplet = makeAccount({
+    applet_created_at: new Date(nowMs - 200 * 60 * 1000).toISOString(),
+    trajectories_count: 12,
+  })
+  const ready = shouldRotateAppletForAccount(oldApplet, cfg, nowMs)
+  assert.equal(ready.rotate, true)
+  assert.equal(ready.blockedByCooldown, false)
+
+  const cb403 = evaluateCircuitBreaker(oldApplet, cfg, 'http_403')
+  assert.equal(cb403.shouldQuarantine, true)
+
+  const cbMalformed1 = evaluateCircuitBreaker(oldApplet, cfg, 'malformed_function_call')
+  assert.equal(cbMalformed1.shouldQuarantine, false)
+  const cbMalformed3 = evaluateCircuitBreaker(
+    makeAccount({ consecutive_failures: 2 }),
+    cfg,
+    'malformed_function_call',
+  )
+  assert.equal(cbMalformed3.shouldQuarantine, true)
+
+  const nextTitle = pickNaturalAppletTitle('Workspace Notes', 0)
+  assert.notEqual(nextTitle, 'Workspace Notes')
+  assert.ok(maskApiKey('bld_1234567890abcdef123456').startsWith('bld_1234'))
+})
+
+test('validateBuildConfigPatch rejects invalid ranges and inconsistent daily/hourly limits', () => {
+  const base = createDefaultBuildConfig()
+  const bad = validateBuildConfigPatch(base, { hourly_limit_per_account: 50, daily_limit_per_account: 20 })
+  assert.equal(bad.ok, false)
+
+  const good = validateBuildConfigPatch(base, { preset: 'balanced', enabled: true })
+  assert.equal(good.ok, true)
+  if (good.ok) {
+    assert.equal(good.config.hourly_limit_per_account, 30)
+    assert.equal(good.config.safe_chat_tool_policy, 'strip')
+  }
+})

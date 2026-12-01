@@ -1,0 +1,21 @@
+{
+  "name": "aistudio2api",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "web"
+  ],
+  "scripts": {
+    "dev": "DEV_MODE=1 node server.ts",
+    "build": "npm --workspace web run build",
+    "start": "node server.ts",
+    "lint": "npm --workspace web run lint"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+  },
+  "dependencies": {
+    "@internationalized/date": "^3.12.4"
+  }
+}

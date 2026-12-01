@@ -165,14 +165,28 @@ func assistantModelEntry(base modelEntry) modelEntry {
 	}}
 }
 
-// IsAssistantModelID 判断模型 ID 是否为经 Build 写代码助手回答的 -build 模型
-func IsAssistantModelID(modelID string) bool {
-	return strings.HasSuffix(strings.TrimPrefix(strings.TrimSpace(modelID), "models/"), assistantModelSuffix)
+// assistantAgentModelEntry 由可在 Build 写代码助手中选用的目录模型派生 -build-agent 条目（Coding Agent 配置文件）
+func assistantAgentModelEntry(base modelEntry) modelEntry {
+	entry := assistantModelEntry(base)
+	entry.model.ID = base.model.ID + assistantAgentModelSuffix
+	entry.model.Name = base.model.Name + " (Build Agent)"
+	entry.model.Capabilities["assistant_agent_route"] = true
+	return entry
 }
 
-// assistantBaseModelID 返回 -build 模型对应的目录模型 ID
+// IsAssistantModelID 判断模型 ID 是否为经 Build 写代码助手回答的 -build 或 -build-agent 模型
+func IsAssistantModelID(modelID string) bool {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(modelID), "models/")
+	return strings.HasSuffix(trimmed, assistantAgentModelSuffix) || strings.HasSuffix(trimmed, assistantModelSuffix)
+}
+
+// assistantBaseModelID 返回 -build 或 -build-agent 模型对应的目录模型 ID
 func assistantBaseModelID(modelID string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(modelID), "models/"), assistantModelSuffix)
+	trimmed := strings.TrimPrefix(strings.TrimSpace(modelID), "models/")
+	if strings.HasSuffix(trimmed, assistantAgentModelSuffix) {
+		return strings.TrimSuffix(trimmed, assistantAgentModelSuffix)
+	}
+	return strings.TrimSuffix(trimmed, assistantModelSuffix)
 }
 
 // assistantThinkingLevel 按请求的思考强度或预算选择 Build 对话的 thinking level，未指定时为 high
@@ -558,6 +572,43 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 	lease, ok := AccountLeaseFromContext(ctx)
 	if !ok {
 		return nil, nil, fmt.Errorf("Build 写代码助手请求缺少账户租约")
+	}
+	guard := DefaultBuildGuard()
+	guardCfg := guard.Config()
+	if guardCfg.Enabled {
+		profile := BuildProfileFromContext(ctx)
+		if profile == BuildProfilePlayground {
+			route := ResolveBuildModelRoute("", request.Model)
+			profile = route.Profile
+		}
+		buildKey := BuildKeyFromContext(ctx)
+		keyName := ""
+		if buildKey != nil {
+			keyName = buildKey.Name
+			if profile == BuildProfileCodingAgent && !buildKey.AllowCodingAgent {
+				return nil, nil, &BuildGuardError{Status: http.StatusForbidden, Code: "coding_agent_not_allowed", Message: fmt.Sprintf("API key %q is restricted to Safe Chat", buildKey.Name)}
+			}
+		}
+		if profile == BuildProfileSafeChat && len(request.Tools.Functions) > 0 && request.Tools.ToolConfig.Mode != "none" {
+			if guardCfg.SafeChatToolPolicy == SafeChatToolReject {
+				return nil, nil, &BuildGuardError{Status: http.StatusBadRequest, Code: "safe_chat_tools_blocked", Message: "Safe Chat (-build) blocks client tools; switch to -build-agent or /build/agent/v1"}
+			}
+			request.Tools.Functions = nil
+			request.Tools.ToolConfig.Mode = "none"
+		}
+		wait, err := guard.CheckAndRecordBeforeBuild(lease.Account().ID, lease.Account().Config.Label, profile, keyName)
+		if err != nil {
+			return nil, nil, err
+		}
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
 	}
 	var functions []string
 	if request.Tools.ToolConfig.Mode != "none" {

@@ -46,6 +46,7 @@ function lazyPanel(loader: AsyncComponentLoader) {
 const UsagePanel = lazyPanel(() => import('@/components/UsagePanel.vue'))
 const VersionPanel = lazyPanel(() => import('@/components/VersionPanel.vue'))
 const AccessPanel = lazyPanel(() => import('@/components/AccessPanel.vue'))
+const BuildPanel = lazyPanel(() => import('@/components/BuildPanel.vue'))
 const AccountsPanel = lazyPanel(() => import('@/components/AccountsPanel.vue'))
 const ModelsTable = lazyPanel(() => import('@/components/ModelsTable.vue'))
 const RequestsPanel = lazyPanel(() => import('@/components/RequestsPanel.vue'))
@@ -54,6 +55,7 @@ const validTabs: TabID[] = [
   'logs',
   'accounts',
   'access',
+  'build',
   'models',
   'requests',
   'usage',
@@ -148,6 +150,7 @@ const {
   cooldowns,
   requests,
   config,
+  buildState,
   update,
   loading,
   errors,
@@ -160,6 +163,7 @@ const {
   closeNotice,
   loadAccountData,
   loadRequestData,
+  loadBuildState,
   updateAccount,
   deleteAccounts,
   undoDelete,
@@ -202,6 +206,7 @@ const navigation: { id: TabID; label: TranslationKey; icon: IconName }[] = [
   { id: 'logs', label: 'nav.logs', icon: 'logs' },
   { id: 'accounts', label: 'nav.accounts', icon: 'accounts' },
   { id: 'access', label: 'nav.access', icon: 'access' },
+  { id: 'build', label: 'nav.build', icon: 'build' },
   { id: 'models', label: 'nav.models', icon: 'models' },
   { id: 'requests', label: 'nav.requests', icon: 'requests' },
   { id: 'usage', label: 'nav.usage', icon: 'usage' },
@@ -497,7 +502,7 @@ onMounted(revealCurrentTab)
         </p>
       </div>
       <KeepAlive
-        include="LogsPanel,AccountsPanel,AccessPanel,ModelsTable,RequestsPanel,SettingsPanel,VersionPanel,UsagePanel"
+        include="LogsPanel,AccountsPanel,AccessPanel,BuildPanel,ModelsTable,RequestsPanel,SettingsPanel,VersionPanel,UsagePanel"
       >
         <LogsPanel v-if="currentTab === 'logs'" :logs="logs" @clear="clearLogs" />
         <AccountsPanel
@@ -520,6 +525,16 @@ onMounted(revealCurrentTab)
           :config="config"
           :models="models"
           @settings="openTab('settings')"
+        />
+        <BuildPanel
+          v-else-if="currentTab === 'build'"
+          :state="buildState"
+          :models="catalogModels"
+          :loading="loading.build"
+          :error="errors.build"
+          @refresh="loadBuildState"
+          @updated="buildState = $event"
+          @notice="showNotice"
         />
         <ModelsTable
           v-else-if="currentTab === 'models'"

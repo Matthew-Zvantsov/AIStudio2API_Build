@@ -615,9 +615,21 @@ func sameOriginMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// authMiddleware 校验公开请求的 API key，成功后记下脱敏标识并把匹配的 key 放进请求上下文供账户池选号
+// authMiddleware 校验公开请求的 API key，支持受管 Hybrid / Build-only key 与常规 key
 func authMiddleware(configuredKeys func() string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if buildKey, err := aistudio.DefaultBuildGuard().MatchAPIKey(apiKeyCandidates(r)); err != nil {
+			writeAuthError(w, r)
+			return
+		} else if buildKey != nil {
+			label := apiKeyLabel(buildKey.Key)
+			ctx := aistudio.ContextWithAPIKey(r.Context(), buildKey.Key)
+			ctx = aistudio.ContextWithBuildKey(ctx, buildKey)
+			r = r.WithContext(ctx)
+			markAccessLogAuthorized(r.Context(), label)
+			next.ServeHTTP(w, r)
+			return
+		}
 		keys := apiKeys(configuredKeys())
 		label := ""
 		if len(keys) > 0 {

@@ -2428,6 +2428,7 @@ export const messages: Record<TranslationKey, string> = {
   'theme.light': 'ライト',
   'theme.dark': 'ダーク',
   'nav.access': '接続',
+  'nav.build': 'Build セーフモード',
   'section.access.title': '接続ガイド',
   'access.nav.start': 'クイックスタート',
   'access.nav.clients': 'クライアント',

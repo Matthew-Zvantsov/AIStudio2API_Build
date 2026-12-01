@@ -2311,6 +2311,7 @@ export const messages: Record<TranslationKey, string> = {
   'theme.light': '淺色',
   'theme.dark': '深色',
   'nav.access': '串接',
+  'nav.build': 'Build 安全模式',
   'section.access.title': '串接指南',
   'access.nav.start': '快速開始',
   'access.nav.clients': '用戶端',

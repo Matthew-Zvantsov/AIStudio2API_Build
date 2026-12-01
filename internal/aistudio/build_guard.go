@@ -1,0 +1,884 @@
+package aistudio
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// BuildProfile 表示 Build Safe Mode 对请求解析出的通道与安全配置档
+type BuildProfile string
+
+const (
+	BuildProfilePlayground  BuildProfile = "playground"
+	BuildProfileSafeChat    BuildProfile = "safe_chat"
+	BuildProfileCodingAgent BuildProfile = "coding_agent"
+)
+
+// BuildKeyScope 表示受管 Build API key 的访问范围
+type BuildKeyScope string
+
+const (
+	BuildKeyScopeHybrid    BuildKeyScope = "hybrid"
+	BuildKeyScopeBuildOnly BuildKeyScope = "build_only"
+)
+
+// BuildGuardPreset 表示 Build Safe Mode 的防护预设等级
+type BuildGuardPreset string
+
+const (
+	BuildPresetMaximum  BuildGuardPreset = "maximum"
+	BuildPresetBalanced BuildGuardPreset = "balanced"
+	BuildPresetCustom   BuildGuardPreset = "custom"
+)
+
+// SafeChatToolPolicy 表示 Safe Chat 模式下遇到客户端工具声明的处理策略
+type SafeChatToolPolicy string
+
+const (
+	SafeChatToolReject SafeChatToolPolicy = "reject"
+	SafeChatToolStrip  SafeChatToolPolicy = "strip"
+)
+
+const (
+	assistantAgentModelSuffix = "-build-agent"
+	buildStateFileName        = "build-safe-mode.json"
+	maxBuildSecurityEvents    = 200
+)
+
+var naturalAppletTitles = []string{
+	"Workspace Notes",
+	"API Prototype",
+	"Layout Sandbox",
+	"Data Explorer",
+	"UI Draft",
+	"Spec Scratchpad",
+	"Query Helper",
+	"Component Lab",
+	"Schema Workbench",
+	"Docs Preview",
+	"Draft Utility",
+	"Style Inspector",
+}
+
+// BuildGuardConfig 定义 Build Safe Mode 的全局防封禁与隔离配置
+type BuildGuardConfig struct {
+	Enabled                        bool               `json:"enabled"`
+	StrictIsolation                bool               `json:"strict_isolation"`
+	Preset                         BuildGuardPreset   `json:"preset"`
+	MinDelaySec                    int                `json:"min_delay_sec"`
+	JitterSec                      int                `json:"jitter_sec"`
+	HourlyLimitPerAccount          int                `json:"hourly_limit_per_account"`
+	DailyLimitPerAccount           int                `json:"daily_limit_per_account"`
+	AppletRotateTrajectories       int                `json:"applet_rotate_trajectories"`
+	AppletRotateHours              int                `json:"applet_rotate_hours"`
+	MinAppletCreateIntervalMinutes int                `json:"min_applet_create_interval_minutes"`
+	AgentMaxStepsPer5m             int                `json:"agent_max_steps_per_5m"`
+	MaxContextKBSafeChat           int                `json:"max_context_kb_safe_chat"`
+	MaxContextKBAgent              int                `json:"max_context_kb_agent"`
+	SafeChatToolPolicy             SafeChatToolPolicy `json:"safe_chat_tool_policy"`
+	AutoQuarantineOn403            bool               `json:"auto_quarantine_on_403"`
+	AutoQuarantineMalformedLimit   int                `json:"auto_quarantine_malformed_threshold"`
+}
+
+// DefaultBuildGuardConfig 返回默认开启最高安全防护（但总开关关闭，需手动启用）的配置
+func DefaultBuildGuardConfig() BuildGuardConfig {
+	return BuildGuardConfig{
+		Enabled:                        false,
+		StrictIsolation:                true,
+		Preset:                         BuildPresetMaximum,
+		MinDelaySec:                    12,
+		JitterSec:                      16,
+		HourlyLimitPerAccount:          15,
+		DailyLimitPerAccount:           60,
+		AppletRotateTrajectories:       12,
+		AppletRotateHours:              24,
+		MinAppletCreateIntervalMinutes: 180,
+		AgentMaxStepsPer5m:             6,
+		MaxContextKBSafeChat:           96,
+		MaxContextKBAgent:              160,
+		SafeChatToolPolicy:             SafeChatToolReject,
+		AutoQuarantineOn403:            true,
+		AutoQuarantineMalformedLimit:   3,
+	}
+}
+
+// ApplyPreset 根据 preset 更新防护参数
+func (c *BuildGuardConfig) ApplyPreset(preset BuildGuardPreset) {
+	c.Preset = preset
+	switch preset {
+	case BuildPresetMaximum:
+		def := DefaultBuildGuardConfig()
+		c.MinDelaySec = def.MinDelaySec
+		c.JitterSec = def.JitterSec
+		c.HourlyLimitPerAccount = def.HourlyLimitPerAccount
+		c.DailyLimitPerAccount = def.DailyLimitPerAccount
+		c.AppletRotateTrajectories = def.AppletRotateTrajectories
+		c.AppletRotateHours = def.AppletRotateHours
+		c.MinAppletCreateIntervalMinutes = def.MinAppletCreateIntervalMinutes
+		c.AgentMaxStepsPer5m = def.AgentMaxStepsPer5m
+		c.MaxContextKBSafeChat = def.MaxContextKBSafeChat
+		c.MaxContextKBAgent = def.MaxContextKBAgent
+		c.SafeChatToolPolicy = def.SafeChatToolPolicy
+		c.AutoQuarantineOn403 = def.AutoQuarantineOn403
+		c.AutoQuarantineMalformedLimit = def.AutoQuarantineMalformedLimit
+	case BuildPresetBalanced:
+		c.MinDelaySec = 6
+		c.JitterSec = 8
+		c.HourlyLimitPerAccount = 30
+		c.DailyLimitPerAccount = 120
+		c.AppletRotateTrajectories = 24
+		c.AppletRotateHours = 48
+		c.MinAppletCreateIntervalMinutes = 90
+		c.AgentMaxStepsPer5m = 12
+		c.MaxContextKBSafeChat = 160
+		c.MaxContextKBAgent = 256
+		c.SafeChatToolPolicy = SafeChatToolStrip
+		c.AutoQuarantineOn403 = true
+		c.AutoQuarantineMalformedLimit = 5
+	}
+}
+
+// Validate 校验配置取值范围与一致性
+func (c BuildGuardConfig) Validate() error {
+	if c.Preset != BuildPresetMaximum && c.Preset != BuildPresetBalanced && c.Preset != BuildPresetCustom {
+		return fmt.Errorf("invalid build preset %q", c.Preset)
+	}
+	if c.SafeChatToolPolicy != SafeChatToolReject && c.SafeChatToolPolicy != SafeChatToolStrip {
+		return fmt.Errorf("invalid safe_chat_tool_policy %q", c.SafeChatToolPolicy)
+	}
+	if c.MinDelaySec < 0 || c.MinDelaySec > 300 || c.JitterSec < 0 || c.JitterSec > 300 {
+		return fmt.Errorf("delay and jitter must be between 0 and 300 seconds")
+	}
+	if c.HourlyLimitPerAccount < 1 || c.HourlyLimitPerAccount > 200 {
+		return fmt.Errorf("hourly_limit_per_account must be between 1 and 200")
+	}
+	if c.DailyLimitPerAccount < c.HourlyLimitPerAccount || c.DailyLimitPerAccount > 1000 {
+		return fmt.Errorf("daily_limit_per_account must be >= hourly_limit_per_account and <= 1000")
+	}
+	if c.AppletRotateTrajectories < 1 || c.AppletRotateHours < 1 || c.MinAppletCreateIntervalMinutes < 15 {
+		return fmt.Errorf("applet rotation thresholds are out of safe bounds")
+	}
+	if c.AgentMaxStepsPer5m < 1 || c.AgentMaxStepsPer5m > 60 {
+		return fmt.Errorf("agent_max_steps_per_5m must be between 1 and 60")
+	}
+	if c.AutoQuarantineMalformedLimit < 1 || c.AutoQuarantineMalformedLimit > 20 {
+		return fmt.Errorf("auto_quarantine_malformed_threshold must be between 1 and 20")
+	}
+	return nil
+}
+
+// BuildAPIKey 是受管的 Hybrid 或 Build-only API key
+type BuildAPIKey struct {
+	ID               string        `json:"id"`
+	Name             string        `json:"name"`
+	Key              string        `json:"key"`
+	Scope            BuildKeyScope `json:"scope"`
+	AllowCodingAgent bool          `json:"allow_coding_agent"`
+	AllowWebSearch   bool          `json:"allow_web_search"`
+	Enabled          bool          `json:"enabled"`
+	AllowedAccounts  []string      `json:"allowed_accounts"`
+	CreatedAt        time.Time     `json:"created_at"`
+	LastUsedAt       *time.Time    `json:"last_used_at,omitempty"`
+	RequestsToday    int           `json:"requests_today"`
+}
+
+// BuildAccountPolicy 保存单个账户在 Build 模式下的授权、隔离、配额、应用轮换与熔断状态
+type BuildAccountPolicy struct {
+	AccountID           string      `json:"account_id"`
+	Label               string      `json:"label"`
+	AccountEnabled      bool        `json:"account_enabled"`
+	AccountState        string      `json:"account_state"`
+	BuildEnabled        bool        `json:"build_enabled"`
+	BuildOnly           bool        `json:"build_only"`
+	Quarantined         bool        `json:"quarantined"`
+	QuarantineReason    string      `json:"quarantine_reason"`
+	QuarantinedAt       *time.Time  `json:"quarantined_at,omitempty"`
+	RequestsLastHour    int         `json:"requests_last_hour"`
+	RequestsToday       int         `json:"requests_today"`
+	StepsLast5m         int         `json:"steps_last_5m"`
+	LastBuildRequestAt  *time.Time  `json:"last_build_request_at,omitempty"`
+	NextReadyAt         *time.Time  `json:"next_ready_at,omitempty"`
+	ConsecutiveFailures int         `json:"consecutive_failures"`
+	AppletID            string      `json:"applet_id"`
+	AppletTitle         string      `json:"applet_title"`
+	AppletCreatedAt     *time.Time  `json:"applet_created_at,omitempty"`
+	TrajectoriesCount   int         `json:"trajectories_count"`
+	requestTimestamps   []time.Time `json:"-"`
+	agentStepTimestamps []time.Time `json:"-"`
+}
+
+// BuildSecurityEvent 记录一次 Build 安全护栏动作
+type BuildSecurityEvent struct {
+	ID           string       `json:"id"`
+	Time         time.Time    `json:"time"`
+	Severity     string       `json:"severity"`
+	Kind         string       `json:"kind"`
+	AccountID    string       `json:"account_id,omitempty"`
+	AccountLabel string       `json:"account_label,omitempty"`
+	KeyName      string       `json:"key_name,omitempty"`
+	Profile      BuildProfile `json:"profile,omitempty"`
+	Message      string       `json:"message"`
+}
+
+// BuildRouteResolution 是模型名与 URL 前缀解析后的目标路由信息
+type BuildRouteResolution struct {
+	BaseModel        string
+	RequestedModel   string
+	Profile          BuildProfile
+	ThinkingSuffix   string
+	ViaPrefix        string
+	ViaSuffix        string
+	StrippedPathname string
+}
+
+// BuildGuardError 表示被 Build 安全护栏拦截的错误，携带 HTTP 状态码与错误码
+type BuildGuardError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *BuildGuardError) Error() string {
+	return e.Message
+}
+
+type buildProfileContextKey struct{}
+type buildKeyContextKey struct{}
+
+// ContextWithBuildProfile 在上下文中写入解析后的 Build 安全配置档
+func ContextWithBuildProfile(ctx context.Context, profile BuildProfile) context.Context {
+	return context.WithValue(ctx, buildProfileContextKey{}, profile)
+}
+
+// BuildProfileFromContext 返回上下文中的 Build 配置档，缺省为 playground
+func BuildProfileFromContext(ctx context.Context) BuildProfile {
+	if profile, ok := ctx.Value(buildProfileContextKey{}).(BuildProfile); ok && profile != "" {
+		return profile
+	}
+	return BuildProfilePlayground
+}
+
+// ContextWithBuildKey 在上下文中写入已鉴权的 Build/Hybrid API key
+func ContextWithBuildKey(ctx context.Context, key *BuildAPIKey) context.Context {
+	return context.WithValue(ctx, buildKeyContextKey{}, key)
+}
+
+// BuildKeyFromContext 返回上下文中已鉴权的 Build/Hybrid API key
+func BuildKeyFromContext(ctx context.Context) *BuildAPIKey {
+	key, _ := ctx.Value(buildKeyContextKey{}).(*BuildAPIKey)
+	return key
+}
+
+// GenerateBuildAPIKey 使用加密安全随机数生成 bld_ 前缀密钥
+func GenerateBuildAPIKey() (string, error) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "bld_" + hex.EncodeToString(buf), nil
+}
+
+// PickNaturalAppletTitle 返回不同于上次的自然 Build 应用标题
+func PickNaturalAppletTitle(previous string) string {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(len(naturalAppletTitles))))
+	idx := 0
+	if err == nil {
+		idx = int(n.Int64())
+	}
+	title := naturalAppletTitles[idx]
+	if title == previous && len(naturalAppletTitles) > 1 {
+		title = naturalAppletTitles[(idx+1)%len(naturalAppletTitles)]
+	}
+	return title
+}
+
+func constantTimeStringEqual(a, b string) bool {
+	sumA := sha256.Sum256([]byte(a))
+	sumB := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(sumA[:], sumB[:]) == 1 && len(a) == len(b)
+}
+
+// ResolveBuildModelRoute 同时解析 /build/v1、/build/agent/v1 路径前缀、-build / -build-agent 后缀以及思考强度后缀
+func ResolveBuildModelRoute(pathname string, rawModelID string) BuildRouteResolution {
+	res := BuildRouteResolution{
+		RequestedModel:   strings.TrimSpace(rawModelID),
+		Profile:          BuildProfilePlayground,
+		ViaPrefix:        "none",
+		ViaSuffix:        "none",
+		StrippedPathname: pathname,
+	}
+
+	switch {
+	case strings.HasPrefix(pathname, "/build/agent/v1beta/") || pathname == "/build/agent/v1beta" ||
+		strings.HasPrefix(pathname, "/build/agent/v1/") || pathname == "/build/agent/v1":
+		res.ViaPrefix = "build_agent"
+		res.StrippedPathname = strings.TrimPrefix(pathname, "/build/agent")
+	case strings.HasPrefix(pathname, "/build/v1beta/") || pathname == "/build/v1beta" ||
+		strings.HasPrefix(pathname, "/build/v1/") || pathname == "/build/v1":
+		res.ViaPrefix = "build_safe"
+		res.StrippedPathname = strings.TrimPrefix(pathname, "/build")
+	}
+
+	cleaned := strings.TrimPrefix(strings.TrimSpace(rawModelID), "models/")
+	for _, suffix := range []string{"(minimal)", "(low)", "(medium)", "(high)", "(extra_high)", "(xhigh)", "(none)", "(max)"} {
+		if len(cleaned) >= len(suffix) && strings.EqualFold(cleaned[len(cleaned)-len(suffix):], suffix) {
+			res.ThinkingSuffix = cleaned[len(cleaned)-len(suffix):]
+			cleaned = cleaned[:len(cleaned)-len(suffix)]
+			break
+		}
+	}
+
+	switch {
+	case strings.HasSuffix(cleaned, assistantAgentModelSuffix):
+		res.ViaSuffix = "build_agent"
+		res.BaseModel = strings.TrimSuffix(cleaned, assistantAgentModelSuffix)
+	case strings.HasSuffix(cleaned, assistantModelSuffix):
+		res.ViaSuffix = "build"
+		res.BaseModel = strings.TrimSuffix(cleaned, assistantModelSuffix)
+	default:
+		res.BaseModel = cleaned
+	}
+
+	if res.ViaPrefix == "build_agent" || res.ViaSuffix == "build_agent" {
+		res.Profile = BuildProfileCodingAgent
+	} else if res.ViaPrefix == "build_safe" || res.ViaSuffix == "build" {
+		res.Profile = BuildProfileSafeChat
+	}
+	return res
+}
+
+// BuildGuard 是线程安全的 Build Safe Mode 运行时协调器与状态存储
+type BuildGuard struct {
+	mu       sync.Mutex
+	filePath string
+	config   BuildGuardConfig
+	accounts map[string]*BuildAccountPolicy
+	keys     []*BuildAPIKey
+	events   []BuildSecurityEvent
+	now      func() time.Time
+}
+
+type persistedBuildState struct {
+	Config   BuildGuardConfig               `json:"config"`
+	Accounts map[string]*BuildAccountPolicy `json:"accounts"`
+	Keys     []*BuildAPIKey                 `json:"keys"`
+	Events   []BuildSecurityEvent           `json:"events"`
+}
+
+var (
+	defaultBuildGuardOnce sync.Once
+	defaultBuildGuard     *BuildGuard
+)
+
+// DefaultBuildGuard 返回进程级共享 BuildGuard 实例
+func DefaultBuildGuard() *BuildGuard {
+	defaultBuildGuardOnce.Do(func() {
+		defaultBuildGuard = NewBuildGuard("")
+	})
+	return defaultBuildGuard
+}
+
+// NewBuildGuard 创建 BuildGuard；storageDir 非空时从磁盘加载并持久化状态
+func NewBuildGuard(storageDir string) *BuildGuard {
+	g := &BuildGuard{
+		config:   DefaultBuildGuardConfig(),
+		accounts: make(map[string]*BuildAccountPolicy),
+		now:      time.Now,
+	}
+	if strings.TrimSpace(storageDir) != "" {
+		g.filePath = filepath.Join(storageDir, buildStateFileName)
+		_ = g.loadLocked()
+	}
+	return g
+}
+
+func (g *BuildGuard) loadLocked() error {
+	if g.filePath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(g.filePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var state persistedBuildState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return err
+	}
+	if err := state.Config.Validate(); err == nil {
+		g.config = state.Config
+	}
+	if state.Accounts != nil {
+		g.accounts = state.Accounts
+	}
+	g.keys = state.Keys
+	g.events = state.Events
+	return nil
+}
+
+func (g *BuildGuard) saveLocked() {
+	if g.filePath == "" {
+		return
+	}
+	payload, err := json.MarshalIndent(persistedBuildState{
+		Config:   g.config,
+		Accounts: g.accounts,
+		Keys:     g.keys,
+		Events:   g.events,
+	}, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(g.filePath), 0o700)
+	tmp := g.filePath + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o600); err == nil {
+		_ = os.Rename(tmp, g.filePath)
+	}
+}
+
+func (g *BuildGuard) appendEventLocked(severity, kind, accountID, accountLabel, keyName string, profile BuildProfile, message string) {
+	now := g.now().UTC()
+	idBytes := make([]byte, 6)
+	_, _ = rand.Read(idBytes)
+	event := BuildSecurityEvent{
+		ID:           "bev_" + hex.EncodeToString(idBytes),
+		Time:         now,
+		Severity:     severity,
+		Kind:         kind,
+		AccountID:    accountID,
+		AccountLabel: accountLabel,
+		KeyName:      keyName,
+		Profile:      profile,
+		Message:      message,
+	}
+	g.events = append([]BuildSecurityEvent{event}, g.events...)
+	if len(g.events) > maxBuildSecurityEvents {
+		g.events = g.events[:maxBuildSecurityEvents]
+	}
+}
+
+// Config 返回当前 Build Safe Mode 配置副本
+func (g *BuildGuard) Config() BuildGuardConfig {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.config
+}
+
+// UpdateConfig 校验并保存新配置
+func (g *BuildGuard) UpdateConfig(next BuildGuardConfig) (BuildGuardConfig, error) {
+	if err := next.Validate(); err != nil {
+		return BuildGuardConfig{}, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.config = next
+	g.appendEventLocked("info", "config", "", "", "", "", fmt.Sprintf("Build Safe Mode updated (enabled=%t, preset=%s, strict_isolation=%t)", next.Enabled, next.Preset, next.StrictIsolation))
+	g.saveLocked()
+	return g.config, nil
+}
+
+// MatchAPIKey 以常量时间匹配受管 Hybrid / Build-only API key
+func (g *BuildGuard) MatchAPIKey(candidates []string) (*BuildAPIKey, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, cand := range candidates {
+		cand = strings.TrimSpace(cand)
+		if cand == "" {
+			continue
+		}
+		for _, item := range g.keys {
+			if constantTimeStringEqual(cand, item.Key) {
+				if !item.Enabled {
+					return nil, &BuildGuardError{
+						Status:  http.StatusForbidden,
+						Code:    "build_key_disabled",
+						Message: fmt.Sprintf("Build API key %q is disabled", item.Name),
+					}
+				}
+				copied := *item
+				copied.AllowedAccounts = slices.Clone(item.AllowedAccounts)
+				return &copied, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+// CreateKey 生成并保存一个新的 Hybrid 或 Build-only API key
+func (g *BuildGuard) CreateKey(name string, scope BuildKeyScope, allowCodingAgent, allowWebSearch bool, allowedAccounts []string) (BuildAPIKey, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return BuildAPIKey{}, errors.New("API key name is required")
+	}
+	if scope != BuildKeyScopeHybrid && scope != BuildKeyScopeBuildOnly {
+		return BuildAPIKey{}, fmt.Errorf("invalid key scope %q", scope)
+	}
+	secret, err := GenerateBuildAPIKey()
+	if err != nil {
+		return BuildAPIKey{}, err
+	}
+	idBytes := make([]byte, 8)
+	_, _ = rand.Read(idBytes)
+	key := &BuildAPIKey{
+		ID:               "bkey_" + hex.EncodeToString(idBytes),
+		Name:             name,
+		Key:              secret,
+		Scope:            scope,
+		AllowCodingAgent: allowCodingAgent,
+		AllowWebSearch:   allowWebSearch,
+		Enabled:          true,
+		AllowedAccounts:  slices.Clone(allowedAccounts),
+		CreatedAt:        g.now().UTC(),
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.keys = append([]*BuildAPIKey{key}, g.keys...)
+	g.appendEventLocked("info", "auth", "", "", key.Name, "", fmt.Sprintf("Created %s API key %q (coding_agent=%t)", key.Scope, key.Name, key.AllowCodingAgent))
+	g.saveLocked()
+	return *key, nil
+}
+
+// UpdateKey 更新已有受管 API key 的名称、范围、权限或启用状态
+func (g *BuildGuard) UpdateKey(id string, name string, scope BuildKeyScope, allowCodingAgent, allowWebSearch, enabled bool, allowedAccounts []string) (BuildAPIKey, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return BuildAPIKey{}, errors.New("API key name is required")
+	}
+	if scope != BuildKeyScopeHybrid && scope != BuildKeyScopeBuildOnly {
+		return BuildAPIKey{}, fmt.Errorf("invalid key scope %q", scope)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, key := range g.keys {
+		if key.ID == id {
+			key.Name = name
+			key.Scope = scope
+			key.AllowCodingAgent = allowCodingAgent
+			key.AllowWebSearch = allowWebSearch
+			key.Enabled = enabled
+			key.AllowedAccounts = slices.Clone(allowedAccounts)
+			g.appendEventLocked("info", "auth", "", "", key.Name, "", fmt.Sprintf("Updated API key %q (scope=%s, coding_agent=%t, enabled=%t)", key.Name, key.Scope, key.AllowCodingAgent, key.Enabled))
+			g.saveLocked()
+			return *key, nil
+		}
+	}
+	return BuildAPIKey{}, errors.New("API key not found")
+}
+
+// DeleteKey 删除指定受管 API key
+func (g *BuildGuard) DeleteKey(id string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for idx, key := range g.keys {
+		if key.ID == id {
+			name := key.Name
+			g.keys = slices.Delete(g.keys, idx, idx+1)
+			g.appendEventLocked("warn", "auth", "", "", name, "", fmt.Sprintf("Revoked Build API key %q", name))
+			g.saveLocked()
+			return true
+		}
+	}
+	return false
+}
+
+// SetAccountPolicy 设置单账户的 Build opt-in 与 build_only 开关
+func (g *BuildGuard) SetAccountPolicy(accountID, label string, buildEnabled, buildOnly bool) BuildAccountPolicy {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	policy := g.ensureAccountLocked(accountID, label)
+	policy.BuildEnabled = buildEnabled
+	policy.BuildOnly = buildEnabled && buildOnly
+	g.appendEventLocked("info", "config", accountID, policy.Label, "", "", fmt.Sprintf("Updated Build opt-in for %s (build_enabled=%t, build_only=%t)", policy.Label, policy.BuildEnabled, policy.BuildOnly))
+	g.saveLocked()
+	return *policy
+}
+
+// IsAccountBuildAllowed 判断账户是否允许在 Build 通道调度
+func (g *BuildGuard) IsAccountBuildAllowed(accountID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.config.Enabled {
+		return false
+	}
+	policy, ok := g.accounts[accountID]
+	return ok && policy.BuildEnabled && !policy.Quarantined
+}
+
+// IsAccountBuildOnly 判断账户是否被标记为仅用于 Build（不参与 Playground）
+func (g *BuildGuard) IsAccountBuildOnly(accountID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	policy, ok := g.accounts[accountID]
+	return ok && policy.BuildEnabled && policy.BuildOnly
+}
+
+// RotateApplet 受控轮换账户的 Build 应用标题，遵守最小新建间隔防风控冷却
+func (g *BuildGuard) RotateApplet(accountID, label string, force bool) (BuildAccountPolicy, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	policy := g.ensureAccountLocked(accountID, label)
+	now := g.now().UTC()
+	if !force && policy.AppletCreatedAt != nil {
+		minWait := time.Duration(g.config.MinAppletCreateIntervalMinutes) * time.Minute
+		if elapsed := now.Sub(*policy.AppletCreatedAt); elapsed < minWait {
+			remaining := int((minWait - elapsed).Minutes()) + 1
+			return *policy, &BuildGuardError{
+				Status:  http.StatusTooManyRequests,
+				Code:    "applet_rotation_cooldown",
+				Message: fmt.Sprintf("Applet rotation cooldown active (%d min remaining to avoid creating too many My Apps entries)", remaining),
+			}
+		}
+	}
+	policy.AppletTitle = PickNaturalAppletTitle(policy.AppletTitle)
+	policy.AppletID = ""
+	policy.AppletCreatedAt = &now
+	policy.TrajectoriesCount = 0
+	g.appendEventLocked("info", "applet", accountID, policy.Label, "", "", fmt.Sprintf("Scheduled applet rotation for %s -> %q", policy.Label, policy.AppletTitle))
+	g.saveLocked()
+	return *policy, nil
+}
+
+// ClearQuarantine 手动解除账户 Build 隔离并清零连续失败计数
+func (g *BuildGuard) ClearQuarantine(accountID, label string) BuildAccountPolicy {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	policy := g.ensureAccountLocked(accountID, label)
+	policy.Quarantined = false
+	policy.QuarantineReason = ""
+	policy.QuarantinedAt = nil
+	policy.ConsecutiveFailures = 0
+	g.appendEventLocked("info", "quarantine", accountID, policy.Label, "", "", fmt.Sprintf("Cleared Build quarantine for %s", policy.Label))
+	g.saveLocked()
+	return *policy
+}
+
+// RecordBuildFailure 在 403、验证拦截或连续 malformed_function_call / WAA 故障时触发熔断隔离
+func (g *BuildGuard) RecordBuildFailure(accountID, label, kind string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	policy := g.ensureAccountLocked(accountID, label)
+	policy.ConsecutiveFailures++
+	quarantine := false
+	reason := ""
+	switch kind {
+	case "verification_required":
+		quarantine = true
+		reason = "Google verification prompt detected on Build channel"
+	case "http_403":
+		if g.config.AutoQuarantineOn403 {
+			quarantine = true
+			reason = "Upstream HTTP 403 / permission denied on CodeAssistantOffline"
+		}
+	case "malformed_function_call", "waa_error":
+		if policy.ConsecutiveFailures >= max(1, g.config.AutoQuarantineMalformedLimit) {
+			quarantine = true
+			reason = fmt.Sprintf("Repeated %s failures (%d/%d)", kind, policy.ConsecutiveFailures, g.config.AutoQuarantineMalformedLimit)
+		}
+	}
+	if quarantine {
+		now := g.now().UTC()
+		policy.Quarantined = true
+		policy.QuarantineReason = reason
+		policy.QuarantinedAt = &now
+		g.appendEventLocked("error", "quarantine", accountID, policy.Label, "", "", fmt.Sprintf("Auto-quarantined %s: %s", policy.Label, reason))
+		g.saveLocked()
+	}
+	return quarantine
+}
+
+// CheckAndRecordBeforeBuild 在发送 CodeAssistantOffline 前执行配额、节奏、burst 限流并记账
+func (g *BuildGuard) CheckAndRecordBeforeBuild(accountID, label string, profile BuildProfile, keyName string) (time.Duration, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.config.Enabled {
+		return 0, &BuildGuardError{Status: http.StatusForbidden, Code: "build_mode_disabled", Message: "Build Safe Mode is disabled"}
+	}
+	policy := g.ensureAccountLocked(accountID, label)
+	if !policy.BuildEnabled {
+		return 0, &BuildGuardError{Status: http.StatusForbidden, Code: "account_build_not_enabled", Message: fmt.Sprintf("Account %s is not opted into Build Safe Mode", policy.Label)}
+	}
+	if policy.Quarantined {
+		return 0, &BuildGuardError{Status: http.StatusServiceUnavailable, Code: "account_quarantined", Message: fmt.Sprintf("Account %s is in Build quarantine: %s", policy.Label, policy.QuarantineReason)}
+	}
+	now := g.now().UTC()
+	policy.requestTimestamps = pruneTimes(policy.requestTimestamps, now.Add(-24*time.Hour))
+	policy.agentStepTimestamps = pruneTimes(policy.agentStepTimestamps, now.Add(-5*time.Minute))
+	lastHour := countSince(policy.requestTimestamps, now.Add(-time.Hour))
+	today := len(policy.requestTimestamps)
+	steps5m := len(policy.agentStepTimestamps)
+	policy.RequestsLastHour = lastHour
+	policy.RequestsToday = today
+	policy.StepsLast5m = steps5m
+
+	if lastHour >= g.config.HourlyLimitPerAccount {
+		msg := fmt.Sprintf("Account %s reached hourly Build cap (%d/%d)", policy.Label, lastHour, g.config.HourlyLimitPerAccount)
+		g.appendEventLocked("warn", "quota", accountID, policy.Label, keyName, profile, msg)
+		return 0, &BuildGuardError{Status: http.StatusTooManyRequests, Code: "build_hourly_quota_exceeded", Message: msg}
+	}
+	if today >= g.config.DailyLimitPerAccount {
+		msg := fmt.Sprintf("Account %s reached daily Build cap (%d/%d)", policy.Label, today, g.config.DailyLimitPerAccount)
+		g.appendEventLocked("warn", "quota", accountID, policy.Label, keyName, profile, msg)
+		return 0, &BuildGuardError{Status: http.StatusTooManyRequests, Code: "build_daily_quota_exceeded", Message: msg}
+	}
+	if profile == BuildProfileCodingAgent && steps5m >= g.config.AgentMaxStepsPer5m {
+		msg := fmt.Sprintf("Account %s reached Coding Agent 5-minute burst limit (%d/%d)", policy.Label, steps5m, g.config.AgentMaxStepsPer5m)
+		g.appendEventLocked("warn", "quota", accountID, policy.Label, keyName, profile, msg)
+		return 0, &BuildGuardError{Status: http.StatusTooManyRequests, Code: "build_agent_burst_exceeded", Message: msg}
+	}
+
+	var wait time.Duration
+	if policy.NextReadyAt != nil && policy.NextReadyAt.After(now) {
+		wait = policy.NextReadyAt.Sub(now)
+	}
+	jitterSec := 0
+	if g.config.JitterSec > 0 {
+		if n, err := rand.Int(rand.Reader, big.NewInt(int64(g.config.JitterSec+1))); err == nil {
+			jitterSec = int(n.Int64())
+		}
+	}
+	nextReady := now.Add(wait + time.Duration(g.config.MinDelaySec+jitterSec)*time.Second)
+	policy.LastBuildRequestAt = &now
+	policy.NextReadyAt = &nextReady
+	policy.requestTimestamps = append(policy.requestTimestamps, now)
+	policy.RequestsLastHour = countSince(policy.requestTimestamps, now.Add(-time.Hour))
+	policy.RequestsToday = len(policy.requestTimestamps)
+	if profile == BuildProfileCodingAgent {
+		policy.agentStepTimestamps = append(policy.agentStepTimestamps, now)
+		policy.StepsLast5m = len(policy.agentStepTimestamps)
+	}
+	policy.TrajectoriesCount++
+	policy.ConsecutiveFailures = 0
+	g.saveLocked()
+	return wait, nil
+}
+
+// ClearEvents 清空 Build 安全事件日志
+func (g *BuildGuard) ClearEvents() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.events = nil
+	g.saveLocked()
+}
+
+// BuildAccountSummary 是生成 Build 快照时所需的账户摘要字段
+type BuildAccountSummary struct {
+	ID      string
+	Label   string
+	Enabled bool
+	State   AccountState
+}
+
+// Snapshot 返回供管理台渲染的完整 Build Safe Mode 状态快照
+func (g *BuildGuard) Snapshot(poolAccounts []BuildAccountSummary) map[string]any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now().UTC()
+	var accountList []BuildAccountPolicy
+	optIn, ready, quarantined, buildOnly, reqToday := 0, 0, 0, 0, 0
+	for _, acc := range poolAccounts {
+		policy := g.ensureAccountLocked(acc.ID, acc.Label)
+		policy.AccountEnabled = acc.Enabled
+		policy.AccountState = string(acc.State)
+		policy.requestTimestamps = pruneTimes(policy.requestTimestamps, now.Add(-24*time.Hour))
+		policy.agentStepTimestamps = pruneTimes(policy.agentStepTimestamps, now.Add(-5*time.Minute))
+		policy.RequestsLastHour = countSince(policy.requestTimestamps, now.Add(-time.Hour))
+		policy.RequestsToday = len(policy.requestTimestamps)
+		policy.StepsLast5m = len(policy.agentStepTimestamps)
+		if policy.BuildEnabled {
+			optIn++
+			if policy.BuildOnly {
+				buildOnly++
+			}
+			if policy.Quarantined {
+				quarantined++
+			} else if policy.AccountEnabled && policy.AccountState == string(AccountReady) {
+				ready++
+			}
+		}
+		reqToday += policy.RequestsToday
+		accountList = append(accountList, *policy)
+	}
+	activeKeys, hybridKeys, buildOnlyKeys := 0, 0, 0
+	keysCopy := make([]BuildAPIKey, 0, len(g.keys))
+	for _, key := range g.keys {
+		copied := *key
+		copied.AllowedAccounts = slices.Clone(key.AllowedAccounts)
+		keysCopy = append(keysCopy, copied)
+		if key.Enabled {
+			activeKeys++
+		}
+		if key.Scope == BuildKeyScopeHybrid {
+			hybridKeys++
+		} else {
+			buildOnlyKeys++
+		}
+	}
+	return map[string]any{
+		"config":   g.config,
+		"accounts": accountList,
+		"keys":     keysCopy,
+		"events":   slices.Clone(g.events),
+		"summary": map[string]int{
+			"opt_in_accounts":      optIn,
+			"ready_accounts":       ready,
+			"quarantined_accounts": quarantined,
+			"build_only_accounts":  buildOnly,
+			"active_keys":          activeKeys,
+			"hybrid_keys":          hybridKeys,
+			"build_only_keys":      buildOnlyKeys,
+			"requests_today":       reqToday,
+			"daily_capacity":       ready * g.config.DailyLimitPerAccount,
+		},
+	}
+}
+
+func (g *BuildGuard) ensureAccountLocked(accountID, label string) *BuildAccountPolicy {
+	policy, ok := g.accounts[accountID]
+	if !ok {
+		policy = &BuildAccountPolicy{
+			AccountID:   accountID,
+			Label:       label,
+			AppletTitle: PickNaturalAppletTitle(""),
+		}
+		g.accounts[accountID] = policy
+	} else if label != "" {
+		policy.Label = label
+	}
+	return policy
+}
+
+func pruneTimes(list []time.Time, cutoff time.Time) []time.Time {
+	out := list[:0]
+	for _, ts := range list {
+		if ts.After(cutoff) {
+			out = append(out, ts)
+		}
+	}
+	return out
+}
+
+func countSince(list []time.Time, cutoff time.Time) int {
+	n := 0
+	for _, ts := range list {
+		if ts.After(cutoff) {
+			n++
+		}
+	}
+	return n
+}

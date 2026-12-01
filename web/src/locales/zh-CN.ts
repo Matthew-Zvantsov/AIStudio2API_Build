@@ -2302,6 +2302,7 @@ export const messages = {
   'theme.light': '浅色',
   'theme.dark': '深色',
   'nav.access': '接入',
+  'nav.build': 'Build 安全模式',
   'section.access.title': '接入指南',
   'access.nav.start': '快速开始',
   'access.nav.clients': '客户端',

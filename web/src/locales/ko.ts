@@ -2406,6 +2406,7 @@ export const messages: Record<TranslationKey, string> = {
   'theme.light': '라이트',
   'theme.dark': '다크',
   'nav.access': '연동',
+  'nav.build': 'Build 안전 모드',
   'section.access.title': '연동 안내',
   'access.nav.start': '빠른 시작',
   'access.nav.clients': '클라이언트',

@@ -230,10 +230,19 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
-    // fs.allow 让本地联调读取各语言文案引用的服务文案翻译表 internal/i18n/messages
-    fs: { allow: ['.', fileURLToPath(new URL('../internal/i18n/messages', import.meta.url))] },
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
+    // fs.allow 让本地联调读取各语言文案引用的服务文案翻译表 internal/i18n/messages 以及根工作区依赖
+    fs: {
+      allow: [
+        '.',
+        fileURLToPath(new URL('..', import.meta.url)),
+        fileURLToPath(new URL('../internal/i18n/messages', import.meta.url)),
+      ],
+    },
     proxy: Object.fromEntries(
-      ['/api', '/health', '/v1', '/v1beta'].map((path) => [
+      ['/api', '/health', '/v1', '/v1beta', '/build'].map((path) => [
         path,
         { target: serviceTarget, changeOrigin: false, ws: true },
       ]),
