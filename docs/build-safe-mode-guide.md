@@ -139,11 +139,26 @@
 
 ### Вариант А: Запуск через Docker (Linux / macOS / Windows)
 
-1. Откройте терминал в корне репозитория и соберите локальный образ:
+1. Создайте папку `data` и файл `data/.env` с включённым входом в веб-консоль (в Docker-контейнере запросы с `127.0.0.1` приходят через мост Docker и считаются внешними, поэтому без `ADMIN_AUTH_ENABLED=true` консоль вернёт ошибку доступа):
+   ```bash
+   mkdir -p data
+   cat > data/.env <<'EOF'
+   ADMIN_AUTH_ENABLED=true
+   ADMIN_USERNAME=admin
+   ADMIN_PASSWORD=задайте_пароль_консоли
+   PROXY_API_KEY=задайте_api_ключ
+   EOF
+   ```
+   В Windows PowerShell:
+   ```powershell
+   mkdir data -Force
+   [System.IO.File]::WriteAllText("$PWD\data\.env", "ADMIN_AUTH_ENABLED=true`nADMIN_USERNAME=admin`nADMIN_PASSWORD=your_password`nPROXY_API_KEY=your_api_key`n")
+   ```
+2. Откройте терминал в корне репозитория и соберите локальный образ:
    ```bash
    docker build -t aistudio2api:build-safe .
    ```
-2. Запустите контейнер с сохранением данных в `./data`:
+3. Запустите контейнер с сохранением данных в `./data`:
    ```bash
    docker run -d \
      --name aistudio2api \
@@ -155,11 +170,11 @@
      aistudio2api:build-safe
    ```
    *(В Windows PowerShell замените `"$(pwd)/data:/data"` на `"${PWD}\data:/data"`.)*
-3. Либо в `docker-compose.yml` замените `image: ghcr.io/mag1cfall/aistudio2api:latest` на `image: aistudio2api:build-safe` и выполните:
+4. Либо в `docker-compose.yml` замените `image: ghcr.io/mag1cfall/aistudio2api:latest` на `image: aistudio2api:build-safe` и выполните:
    ```bash
    docker compose up -d --build
    ```
-4. Откройте в браузере **`http://127.0.0.1:2048`**, добавьте тестовый аккаунт во вкладке **Accounts**, нажмите **Start service** и перейдите в **Build Safe Mode**.
+5. Откройте в браузере **`http://127.0.0.1:2048`**, войдите с логином `admin` и паролем из `ADMIN_PASSWORD`, добавьте тестовый аккаунт во вкладке **Accounts**, нажмите **Start service** и перейдите в **Build Safe Mode**.
 
 ---
 

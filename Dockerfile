@@ -1,7 +1,7 @@
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web
 WORKDIR /src/web
-COPY web/package.json web/package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci
+COPY web/package.json web/package-lock.jso[n] ./
+RUN --mount=type=cache,target=/root/.npm sh -c 'if [ -f package-lock.json ]; then npm ci; else npm install; fi'
 COPY web/ ./
 COPY internal/i18n/messages/ /src/internal/i18n/messages/
 RUN npm run build
