@@ -22,6 +22,16 @@ import (
 )
 
 type accessLogContextKey struct{}
+type publicModelsDiscoveryContextKey struct{}
+
+// isPublicModelsDiscovery 判断当前请求是否经由 PUBLIC_MODELS_LIST 公开只读模型发现放行
+func isPublicModelsDiscovery(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(publicModelsDiscoveryContextKey{}).(bool)
+	return v
+}
 
 type accessLogMetadata struct {
 	mu                     sync.Mutex
@@ -63,6 +73,11 @@ type accessLogMetadata struct {
 	attempts               []RequestAttempt
 	authorized             bool
 	apiKey                 string
+	clientIP               string
+	userAgent              string
+	authSource             string
+	authKeyHint            string
+	authReason             string
 }
 
 type accessLogResponseWriter struct {
@@ -146,6 +161,8 @@ func (metadata *accessLogMetadata) finished(status int, disconnected bool) Acces
 		RequestID: metadata.requestID, Model: metadata.model, Account: metadata.account, Channel: metadata.channel,
 		FinishReason: metadata.finishReason, Error: metadata.err, Canceled: metadata.canceled, Generation: metadata.generation,
 		Attempts: slices.Clone(metadata.attempts), Authorized: metadata.authorized, APIKey: metadata.apiKey,
+		ClientIP: metadata.clientIP, UserAgent: metadata.userAgent,
+		AuthSource: metadata.authSource, AuthKeyHint: metadata.authKeyHint, AuthReason: metadata.authReason,
 	}
 }
 
@@ -184,6 +201,64 @@ func markAccessLogAuthorized(ctx context.Context, apiKey string) {
 		metadata.apiKey = apiKey
 		metadata.mu.Unlock()
 	}
+}
+
+// setAccessLogAuthDiagnostic 记录 401/403 鉴权失败的安全诊断信息（不记录完整密钥明文）
+func setAccessLogAuthDiagnostic(ctx context.Context, r *http.Request, source, keyHint, reason string) {
+	if metadata, ok := ctx.Value(accessLogContextKey{}).(*accessLogMetadata); ok {
+		metadata.mu.Lock()
+		if r != nil {
+			metadata.clientIP = requestClientIP(r)
+			ua := strings.TrimSpace(r.UserAgent())
+			if len(ua) > 160 {
+				ua = ua[:160] + "…"
+			}
+			metadata.userAgent = ua
+		}
+		metadata.authSource = source
+		metadata.authKeyHint = keyHint
+		metadata.authReason = reason
+		metadata.mu.Unlock()
+	}
+}
+
+// requestClientIP 返回发起请求的客户端 IP（优先 X-Forwarded-For 首项，再回退 RemoteAddr）
+func requestClientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		if first, _, ok := strings.Cut(xff, ","); ok {
+			xff = strings.TrimSpace(first)
+		}
+		if xff != "" {
+			return xff
+		}
+	}
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+		return realIP
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+// maskAPIKeyHint 返回脱敏后的密钥提示，不泄露完整明文
+func maskAPIKeyHint(key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ""
+	}
+	runes := []rune(key)
+	if len(runes) <= 4 {
+		return "••••"
+	}
+	if strings.HasPrefix(key, "bld_") && len(runes) >= 12 {
+		return string(runes[:8]) + "…" + string(runes[len(runes)-4:])
+	}
+	if len(runes) <= 8 {
+		return "••••" + string(runes[len(runes)-2:])
+	}
+	return string(runes[:3]) + "…" + string(runes[len(runes)-4:])
 }
 
 // accessLogAPIKey 返回请求已记下的 API key 标识
@@ -536,6 +611,7 @@ func browserOriginMiddleware(requiredKey func() string, next http.Handler) http.
 		origin, err := url.Parse(originValue)
 		webOrigin := err != nil || originValue == "null" || origin.Scheme == "http" || origin.Scheme == "https"
 		if webOrigin && (err != nil || !loopbackHost(origin.Host)) {
+			setAccessLogAuthDiagnostic(r.Context(), r, "origin", "", "origin_blocked")
 			writeAuthError(w, r)
 			return
 		}
@@ -615,12 +691,24 @@ func sameOriginMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// authMiddleware 校验公开请求的 API key，支持受管 Hybrid / Build-only key 与常规 key
-func authMiddleware(configuredKeys func() string, next http.Handler) http.Handler {
+// authMiddleware 校验公开请求的 API key，支持受管 Hybrid / Build-only key、常规 key 以及只读模型列表公开模式
+func authMiddleware(configuredKeys func() string, publicModelsList func() bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if buildKey, err := aistudio.DefaultBuildGuard().MatchAPIKey(apiKeyCandidates(r)); err != nil {
+		provided := apiKeyCandidatesWithSource(r)
+		rawCandidates := make([]string, len(provided))
+		var firstProvided apiKeyCandidate
+		for i, item := range provided {
+			rawCandidates[i] = item.value
+			if firstProvided.value == "" && item.value != "" {
+				firstProvided = item
+			}
+		}
+
+		if buildKey, err := aistudio.DefaultBuildGuard().MatchAPIKey(rawCandidates); err != nil {
 			var guardErr *aistudio.BuildGuardError
 			if errors.As(err, &guardErr) {
+				setAccessLogAuthDiagnostic(r.Context(), r, firstProvided.source, maskAPIKeyHint(firstProvided.value), guardErr.Code)
+				w.Header().Set("Cache-Control", "no-store")
 				switch requestProtocol(r) {
 				case "gemini":
 					writeGeminiError(w, guardErr.Status, geminiErrorStatus(guardErr), guardErr.Message)
@@ -631,6 +719,8 @@ func authMiddleware(configuredKeys func() string, next http.Handler) http.Handle
 				}
 				return
 			}
+			setAccessLogAuthDiagnostic(r.Context(), r, firstProvided.source, maskAPIKeyHint(firstProvided.value), "invalid_key")
+			w.Header().Set("Cache-Control", "no-store")
 			writeAuthError(w, r)
 			return
 		} else if buildKey != nil {
@@ -642,11 +732,35 @@ func authMiddleware(configuredKeys func() string, next http.Handler) http.Handle
 			next.ServeHTTP(w, r)
 			return
 		}
-		keys := apiKeys(configuredKeys())
+
+		var keys []string
+		if configuredKeys != nil {
+			keys = apiKeys(configuredKeys())
+		}
 		label := ""
 		if len(keys) > 0 {
-			key, ok := matchedAPIKey(r, keys)
+			key, ok := matchedAPIKeyCandidates(rawCandidates, keys)
 			if !ok {
+				if isPublicModelsListRequest(r) && publicModelsList != nil && publicModelsList() && isPublicDiscoveryEligible(provided) {
+					ctx := context.WithValue(r.Context(), publicModelsDiscoveryContextKey{}, true)
+					r = r.WithContext(ctx)
+					markAccessLogAuthorized(r.Context(), "")
+					next.ServeHTTP(w, r)
+					return
+				}
+				reason := "invalid_key"
+				source := firstProvided.source
+				if firstProvided.value == "" {
+					reason = "missing_key"
+					source = "none"
+				} else if strings.HasPrefix(firstProvided.value, "bld_") {
+					reason = "unknown_build_key"
+				}
+				setAccessLogAuthDiagnostic(r.Context(), r, source, maskAPIKeyHint(firstProvided.value), reason)
+				w.Header().Set("Cache-Control", "no-store")
+				if requestProtocol(r) != "gemini" {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="AIStudio2API", error="invalid_token"`)
+				}
 				writeAuthError(w, r)
 				return
 			}
@@ -656,6 +770,36 @@ func authMiddleware(configuredKeys func() string, next http.Handler) http.Handle
 		markAccessLogAuthorized(r.Context(), label)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isPublicModelsListRequest 判断是否为只读模型目录发现端点 GET /v1/models 或 GET /v1beta/models
+func isPublicModelsListRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	return r.URL.Path == "/v1/models" || r.URL.Path == "/v1beta/models"
+}
+
+// isDiscoveryPlaceholderKey 判断提供的 key 是否为常见客户端在健康检查或未配置密钥时发送的占位符
+func isDiscoveryPlaceholderKey(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "null", "empty", "ollama", "no-key", "sk-no-key-required", "dummy", "test", "placeholder":
+		return true
+	}
+	return false
+}
+
+// isPublicDiscoveryEligible 判断请求是否未提供密钥，或仅提供了已知的只读发现占位密钥
+func isPublicDiscoveryEligible(candidates []apiKeyCandidate) bool {
+	for _, cand := range candidates {
+		if cand.value == "" {
+			continue
+		}
+		if !isDiscoveryPlaceholderKey(cand.value) {
+			return false
+		}
+	}
+	return true
 }
 
 // requestedAccount 返回 X-AIStudio-Account 请求头指定的账户 ID，没有指定时为空
@@ -684,23 +828,47 @@ func apiKeys(configuredKeys string) []string {
 	return keys
 }
 
+type apiKeyCandidate struct {
+	value  string
+	source string
+}
+
+// apiKeyCandidatesWithSource 返回请求头与 URL 中给出的 API key 及其来源名称，支持 Bearer、原始 Authorization、api-key 等格式
+func apiKeyCandidatesWithSource(r *http.Request) []apiKeyCandidate {
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	bearer := bearerToken(authHeader)
+	rawAuth := ""
+	if bearer == "" && authHeader != "" && !strings.Contains(authHeader, " ") {
+		rawAuth = authHeader
+	}
+	candidates := []apiKeyCandidate{
+		{value: strings.TrimSpace(r.Header.Get("X-Goog-API-Key")), source: "x-goog-api-key"},
+		{value: strings.TrimSpace(r.Header.Get("X-API-Key")), source: "x-api-key"},
+		{value: strings.TrimSpace(r.Header.Get("api-key")), source: "api-key"},
+		{value: bearer, source: "authorization_bearer"},
+		{value: rawAuth, source: "authorization_raw"},
+		{value: strings.TrimSpace(r.URL.Query().Get("key")), source: "query_key"},
+	}
+	return candidates
+}
+
 // apiKeyCandidates 返回请求头与 URL 中给出的 API key，去掉首尾空白
 func apiKeyCandidates(r *http.Request) []string {
-	candidates := []string{
-		r.Header.Get("X-Goog-API-Key"),
-		r.Header.Get("X-API-Key"),
-		bearerToken(r.Header.Get("Authorization")),
-		r.URL.Query().Get("key"),
-	}
-	for index, candidate := range candidates {
-		candidates[index] = strings.TrimSpace(candidate)
+	items := apiKeyCandidatesWithSource(r)
+	candidates := make([]string, len(items))
+	for index, item := range items {
+		candidates[index] = item.value
 	}
 	return candidates
 }
 
 // matchedAPIKey 返回请求头或 URL 中与配置相同的第一个 API key
 func matchedAPIKey(r *http.Request, keys []string) (string, bool) {
-	for _, cand := range apiKeyCandidates(r) {
+	return matchedAPIKeyCandidates(apiKeyCandidates(r), keys)
+}
+
+func matchedAPIKeyCandidates(candidates []string, keys []string) (string, bool) {
+	for _, cand := range candidates {
 		if cand == "" {
 			continue
 		}

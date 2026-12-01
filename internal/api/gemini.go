@@ -321,12 +321,16 @@ type geminiToolConfig struct {
 func (s *server) handleGeminiModels(w http.ResponseWriter, r *http.Request) {
 	models, err := s.service.Models(r.Context())
 	if err != nil {
-		if shouldWriteRequestError(r, err) {
-			writeGeminiRequestError(w, err)
+		if codeFromError(err, "") == "service_stopped" {
+			models = []aistudio.Model{}
+		} else {
+			if shouldWriteRequestError(r, err) {
+				writeGeminiRequestError(w, err)
+			}
+			return
 		}
-		return
 	}
-	models = s.searchModels(models)
+	models = filterModelsForBuildScope(r, s.searchModels(models))
 	page, next, err := geminiPage(r.URL.Query(), models, 50, 1000)
 	if err != nil {
 		writeGeminiError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())

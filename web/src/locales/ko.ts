@@ -2633,4 +2633,34 @@ export const messages: Record<TranslationKey, string> = {
   'access.ep.media': '응답에서 생성된 이미지나 오디오 가져오기',
   'access.ep.live': 'Live 실시간 대화 WebSocket 열기',
   'access.ep.robotics': 'Gemini Robotics WebSocket 스트림 열기',
+  'settings.publicModelsList': '읽기 전용 모델 목록 공개 허용',
+  'settings.publicModelsListHelp':
+    'API 키가 없거나 자리 표시자 키가 포함된 GET /v1/models 및 GET /v1beta/models 요청에 Playground 모델만 HTTP 200으로 반환하여 클라이언트의 상태 확인 폴링으로 인한 401 오류 반복을 방지합니다. 모든 생성 엔드포인트는 계속 API 키를 엄격하게 검사합니다.',
+  'access.keyStandard': '표준 키',
+  'access.keyBuildHybrid': 'Hybrid',
+  'access.keyBuildOnly': 'Build 전용',
+  'access.buildStandbyWarning':
+    'Build Safe Mode가 현재 Standby 상태입니다. 활성화할 때까지 모든 bld_ 키와 -build / -build-agent 경로가 차단됩니다.',
+  'access.buildKeyDisabledWarning':
+    '이 Build API 키는 비활성화되어 있어 다시 활성화할 때까지 서버에서 거부됩니다.',
+  'access.openBuildMode': 'Build Safe Mode 열기',
+  'logs.authClientIP': '클라이언트 IP',
+  'logs.authUserAgent': 'User-Agent',
+  'logs.authSource': '인증 헤더',
+  'logs.authKeyHint': '키 힌트',
+  'logs.authReason': '인증 사유',
+  'logs.authFixHint': '해결 방법',
+  'logs.authHint.missing_key':
+    'API 키가 전송되지 않았습니다. 클라이언트에 유효한 PROXY_API_KEY(또는 bld_ 키)를 설정하거나 설정에서 "읽기 전용 모델 목록 공개 허용"을 켜세요.',
+  'logs.authHint.invalid_key':
+    '전송된 API 키가 현재 PROXY_API_KEY와 일치하지 않습니다. 백그라운드 클라이언트(IDE 확장, Open WebUI, 상태 확인 등)에 오래된 키가 남아 있는지 확인하세요.',
+  'logs.authHint.unknown_build_key':
+    '이 bld_ 키는 존재하지 않거나 삭제되었습니다. Build Safe Mode에서 유효한 키를 복사해 클라이언트 설정을 업데이트하세요.',
+  'logs.authHint.build_mode_disabled':
+    'Build Safe Mode가 Standby 상태이므로 모든 bld_ 키와 -build / -build-agent 요청이 차단됩니다. Build Safe Mode를 활성화하거나 표준 키로 전환하세요.',
+  'logs.authHint.build_key_disabled':
+    '이 bld_ 키는 Build Safe Mode에서 비활성화되었습니다. 다시 활성화하거나 다른 키를 사용하세요.',
+  'logs.authHint.origin_blocked':
+    '허용되지 않은 Origin 헤더로 인해 브라우저 요청이 거부되었습니다.',
+  'logs.repeatedTooltip': '동일한 401 인증 실패가 연속 {count}회 발생',
 }

@@ -130,6 +130,11 @@ type RequestLog struct {
 	ProofPhases            *RequestLogProofPhases `json:"proof_phases,omitempty"`
 	UpstreamBytes          int64                  `json:"upstream_bytes,omitempty"`
 	Channel                string                 `json:"channel,omitempty"`
+	ClientIP               string                 `json:"client_ip,omitempty"`
+	UserAgent              string                 `json:"user_agent,omitempty"`
+	AuthSource             string                 `json:"auth_source,omitempty"`
+	AuthKeyHint            string                 `json:"auth_key_hint,omitempty"`
+	AuthReason             string                 `json:"auth_reason,omitempty"`
 }
 
 // RequestLogProofPhases 是请求日志中生成 WAA proof 的分项，SettingsSkipped 是空闲不够而没有做的运行设置步数
@@ -186,7 +191,12 @@ type AccessLog struct {
 	Attempts               []RequestAttempt
 	Authorized             bool
 	// APIKey 是请求所用 API key 的标识，没有配置 key 时为空
-	APIKey string
+	APIKey      string
+	ClientIP    string
+	UserAgent   string
+	AuthSource  string
+	AuthKeyHint string
+	AuthReason  string
 }
 
 // AdminAccountCounts 表示账户状态计数
@@ -377,6 +387,7 @@ type RuntimeConfig struct {
 	AuthStates                string               `json:"auth_states"`
 	ListenAddr                string               `json:"listen_addr"`
 	APIKey                    string               `json:"proxy_api_key"`
+	PublicModelsList          bool                 `json:"public_models_list"`
 	ActiveListenAddr          string               `json:"active_listen_addr"`
 	ReservedListenAddr        string               `json:"reserved_listen_addr"`
 	PreviewListenAddr         string               `json:"preview_listen_addr"`
@@ -504,6 +515,9 @@ func (s *server) handleAdminModels(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeAdminUpstreamError(w, err)
 		return
+	}
+	if models == nil {
+		models = []aistudio.Model{}
 	}
 	writeJSON(w, http.StatusOK, map[string][]aistudio.Model{"models": models})
 }

@@ -34,10 +34,10 @@ func (service *trackedService) currentVisibility() modelVisibility {
 	return modelVisibility{}
 }
 
-// visibleModels 去掉不在公开 API 中提供的模型：隐藏名单中的目录模型，Build 对话模型与 Build Safe Mode 均关闭时的 -build 模型
+// visibleModels 去掉不在公开 API 中提供的模型：隐藏名单中的目录模型，以及 Build Safe Mode 关闭时的 -build / -build-agent 模型
 func (service *trackedService) visibleModels(models []aistudio.Model) []aistudio.Model {
 	visibility := service.currentVisibility()
-	allowBuild := visibility.buildChatModels || aistudio.DefaultBuildGuard().Config().Enabled
+	allowBuild := aistudio.DefaultBuildGuard().Config().Enabled
 	return slices.DeleteFunc(models, func(model aistudio.Model) bool {
 		return visibility.hidden[model.ID] || !allowBuild && aistudio.IsAssistantModelID(model.ID)
 	})
@@ -46,7 +46,7 @@ func (service *trackedService) visibleModels(models []aistudio.Model) []aistudio
 // modelUnavailable 返回已换算到目录 ID 的请求模型 model 因设置不在公开 API 中提供时的错误，可用时返回 nil
 func (service *trackedService) modelUnavailable(model string) error {
 	visibility := service.currentVisibility()
-	allowBuild := visibility.buildChatModels || aistudio.DefaultBuildGuard().Config().Enabled
+	allowBuild := aistudio.DefaultBuildGuard().Config().Enabled
 	model = strings.TrimPrefix(strings.TrimSpace(model), "models/")
 	switch {
 	case !allowBuild && aistudio.IsAssistantModelID(model):

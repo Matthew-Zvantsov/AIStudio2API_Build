@@ -434,6 +434,7 @@ type requestSettings struct {
 	replyTool          bool
 	userMessageRewrite string
 	thinkingGuard      bool
+	publicModelsList   bool
 	// sillyTavernKeys 是 For SillyTavern 各项生效的 API key，为空时对全部请求生效
 	sillyTavernKeys []string
 }
@@ -449,6 +450,7 @@ func requestSettingsOf(cfg config.Config) *requestSettings {
 		replyTool:          cfg.ReplyTool,
 		userMessageRewrite: cfg.UserMessageRewrite,
 		thinkingGuard:      cfg.ThinkingGuard,
+		publicModelsList:   cfg.PublicModelsList,
 		sillyTavernKeys:    config.ScopedAPIKeys(cfg.SillyTavernAPIKeys, cfg.ProxyAPIKey),
 	}
 }
@@ -461,6 +463,14 @@ func (settings *requestSettings) sillyTavern(ctx context.Context) bool {
 // responseModes 返回已保存的非流式保活与假流式设置
 func (manager *runtimeManager) responseModes() api.ResponseModes {
 	return manager.settings.Load().modes
+}
+
+// currentPublicModelsList 返回是否允许公开只读模型列表发现
+func (manager *runtimeManager) currentPublicModelsList() bool {
+	if settings := manager.settings.Load(); settings != nil {
+		return settings.publicModelsList
+	}
+	return true
 }
 
 // searchSettings 返回已保存的搜索开关

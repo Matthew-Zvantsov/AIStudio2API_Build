@@ -122,6 +122,11 @@ function matchLog(entry: AdminLog, query: string): boolean {
     if (req.error?.toLowerCase().includes(query)) return true
     if (req.error && logText(req.error).toLowerCase().includes(query)) return true
     if (req.finish_reason?.toLowerCase().includes(query)) return true
+    if (req.client_ip?.toLowerCase().includes(query)) return true
+    if (req.user_agent?.toLowerCase().includes(query)) return true
+    if (req.auth_source?.toLowerCase().includes(query)) return true
+    if (req.auth_key_hint?.toLowerCase().includes(query)) return true
+    if (req.auth_reason?.toLowerCase().includes(query)) return true
   }
   return false
 }

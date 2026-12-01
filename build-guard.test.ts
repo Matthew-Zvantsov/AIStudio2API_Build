@@ -15,7 +15,7 @@ import {
   type BuildAccountState,
   type BuildApiKey,
   type SimpleModel,
-} from './build-guard'
+} from './build-guard.ts'
 
 const sampleModels: SimpleModel[] = [
   { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', methods: ['generateContent', 'countTokens'] },
@@ -284,3 +284,53 @@ test('validateBuildConfigPatch rejects invalid ranges and inconsistent daily/hou
     assert.equal(good.config.safe_chat_tool_policy, 'strip')
   }
 })
+
+test('Standby mode strictly blocks all bld_ keys and -build / -build-agent routes', () => {
+  const standby = createDefaultBuildConfig()
+  assert.equal(standby.enabled, false)
+
+  const hybridKey = makeKey({ scope: 'hybrid', allow_coding_agent: true })
+  const buildOnlyKey = makeKey({ id: 'key-build', scope: 'build_only', allow_coding_agent: true })
+
+  // Both Hybrid and Build-only keys are rejected in Standby
+  const hybridAuth = resolveApiKeyAuth([hybridKey.key], 'std-secret', [hybridKey, buildOnlyKey], false)
+  assert.equal(hybridAuth.ok, false)
+  assert.equal(hybridAuth.status, 403)
+  assert.equal(hybridAuth.code, 'build_mode_disabled')
+
+  const buildAuth = resolveApiKeyAuth([buildOnlyKey.key], 'std-secret', [hybridKey, buildOnlyKey], false)
+  assert.equal(buildAuth.ok, false)
+  assert.equal(buildAuth.status, 403)
+  assert.equal(buildAuth.code, 'build_mode_disabled')
+
+  // Standard key works for Playground but is blocked on -build-agent in Standby
+  const stdAuth = resolveApiKeyAuth(['std-secret'], 'std-secret', [hybridKey, buildOnlyKey], false)
+  assert.equal(stdAuth.ok, true)
+
+  const blockedInStandby = evaluateBuildGuard({
+    route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro-build-agent'),
+    auth: stdAuth,
+    config: standby,
+    accounts: [makeAccount()],
+    hasClientTools: true,
+    contextBytes: 1024,
+    nowMs: Date.now(),
+  })
+  assert.equal(blockedInStandby.allowed, false)
+  assert.equal(blockedInStandby.status, 403)
+  assert.equal(blockedInStandby.code, 'build_mode_disabled')
+
+  // Even a regular Playground model with a Hybrid key is blocked by guard if standby is active
+  const hybridBlockedOnPlayground = evaluateBuildGuard({
+    route: parseModelAndRoute('/v1/chat/completions', 'gemini-2.5-pro'),
+    auth: { ok: true, keyKind: 'hybrid', keyRecord: hybridKey },
+    config: standby,
+    accounts: [makeAccount()],
+    hasClientTools: false,
+    contextBytes: 1024,
+    nowMs: Date.now(),
+  })
+  assert.equal(hybridBlockedOnPlayground.allowed, false)
+  assert.equal(hybridBlockedOnPlayground.code, 'build_mode_disabled')
+})
+

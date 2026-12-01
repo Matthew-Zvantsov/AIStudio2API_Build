@@ -270,10 +270,27 @@ export function parseModelAndRoute(pathname: string, rawModelId: string): Parsed
   }
 }
 
+const DISCOVERY_PLACEHOLDER_KEYS = new Set([
+  'none',
+  'null',
+  'empty',
+  'ollama',
+  'no-key',
+  'sk-no-key-required',
+  'dummy',
+  'test',
+  'placeholder',
+])
+
+export function isDiscoveryPlaceholderKey(value: string): boolean {
+  return DISCOVERY_PLACEHOLDER_KEYS.has(value.trim().toLowerCase())
+}
+
 export function resolveApiKeyAuth(
   candidates: string[],
   standardKeysCsv: string,
   managedKeys: BuildApiKey[],
+  buildSafeEnabled = true,
 ): AuthResolution {
   const standardKeys = standardKeysCsv
     .split(',')
@@ -284,6 +301,15 @@ export function resolveApiKeyAuth(
   for (const cand of nonEmptyCandidates) {
     for (const key of managedKeys) {
       if (constantTimeEqual(cand, key.key)) {
+        if (!buildSafeEnabled) {
+          return {
+            ok: false,
+            status: 403,
+            code: 'build_mode_disabled',
+            message:
+              'Build Safe Mode is in Standby (disabled). Enable Build Safe Mode before using Build or Hybrid API keys.',
+          }
+        }
         if (!key.enabled) {
           return {
             ok: false,
@@ -325,6 +351,17 @@ export function checkRouteAuthorization(
 ): { ok: boolean; status?: number; code?: string; message?: string } {
   if (!auth.ok) {
     return { ok: false, status: auth.status ?? 401, code: auth.code ?? 'invalid_api_key', message: auth.message }
+  }
+
+  // In Standby, all Build Safe Mode managed keys (Hybrid and Build-only) are locked down
+  if (!config.enabled && (auth.keyKind === 'hybrid' || auth.keyKind === 'build_only')) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'build_mode_disabled',
+      message:
+        'Build Safe Mode is in Standby (disabled). Enable Build Safe Mode before using Build or Hybrid API keys.',
+    }
   }
 
   const isBuildRoute = route.profile === 'safe_chat' || route.profile === 'coding_agent'
@@ -412,6 +449,10 @@ export function filterVisibleModelsForClient(
           ? `${m.name} (Build Coding Agent)`
           : `${m.name} (Build Safe Chat)`,
     }))
+  }
+
+  if (!config.enabled && (auth.keyKind === 'hybrid' || auth.keyKind === 'build_only')) {
+    return []
   }
 
   const allowBuildListing =

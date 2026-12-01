@@ -2518,4 +2518,33 @@ export const messages: Record<TranslationKey, string> = {
   'access.ep.media': '讀取回答中產生的圖片或音訊',
   'access.ep.live': '開啟 Live 即時對話的 WebSocket',
   'access.ep.robotics': '開啟 Gemini Robotics 的 WebSocket 串流',
+  'settings.publicModelsList': '允許免金鑰讀取模型清單',
+  'settings.publicModelsListHelp':
+    '允許不帶 API 金鑰（或帶佔位金鑰）的 GET /v1/models 與 GET /v1beta/models 回傳僅包含 Playground 模型的 200 清單，避免用戶端健康檢查或輪詢持續產生 401 錯誤。所有生成端點仍嚴格驗證 API 金鑰。',
+  'access.keyStandard': '標準金鑰',
+  'access.keyBuildHybrid': 'Hybrid',
+  'access.keyBuildOnly': '僅 Build',
+  'access.buildStandbyWarning':
+    'Build Safe Mode 目前處於 Standby（待命）狀態，所有 bld_ 金鑰與 -build / -build-agent 路由均會被攔截，請先啟用 Build Safe Mode。',
+  'access.buildKeyDisabledWarning': '此 Build API 金鑰已停用，所有使用此金鑰的請求都會被拒絕。',
+  'access.openBuildMode': '開啟 Build Safe Mode',
+  'logs.authClientIP': '來源 IP',
+  'logs.authUserAgent': 'User-Agent',
+  'logs.authSource': '憑證來源',
+  'logs.authKeyHint': '金鑰提示',
+  'logs.authReason': '驗證原因',
+  'logs.authFixHint': '排查建議',
+  'logs.authHint.missing_key':
+    '呼叫端未提供 API 金鑰。請在該用戶端設定有效的 PROXY_API_KEY（或 bld_ 金鑰），或在設定中開啟「允許免金鑰讀取模型清單」。',
+  'logs.authHint.invalid_key':
+    '呼叫端送出的 API 金鑰與目前的 PROXY_API_KEY 不符。請檢查背景運行的用戶端（例如 IDE 外掛、Open WebUI 或健康檢查）是否仍在使用舊金鑰。',
+  'logs.authHint.unknown_build_key':
+    '呼叫端送出的 bld_ 金鑰不存在或已刪除。請至 Build Safe Mode → API Keys 重新複製有效金鑰並更新用戶端設定。',
+  'logs.authHint.build_mode_disabled':
+    'Build Safe Mode 目前處於 Standby 狀態，所有 bld_ 金鑰與 -build / -build-agent 請求皆被封鎖。請啟用 Build Safe Mode 或改用標準金鑰。',
+  'logs.authHint.build_key_disabled':
+    '此 bld_ 金鑰已在 Build Safe Mode 中停用。請重新啟用或在用戶端更換其他金鑰。',
+  'logs.authHint.origin_blocked':
+    '瀏覽器請求的 Origin 標頭不被允許。請使用本機用戶端或從允許的來源存取。',
+  'logs.repeatedTooltip': '連續發生 {count} 次相同的 401 驗證失敗',
 }

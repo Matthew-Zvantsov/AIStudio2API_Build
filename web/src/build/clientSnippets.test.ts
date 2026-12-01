@@ -1,130 +1,248 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { describe, it } from 'node:test'
 import type { BuildApiKey, Model } from '../types'
 import {
-  BUILD_CLIENTS,
-  MISSING_BASE_MODEL_PLACEHOLDER,
+  allowedProfilesForKey,
+  filterModelsForKeyScope,
   generateBuildClientSnippet,
-  resolveBuildBaseModels,
-  resolveEffectiveBaseModel,
 } from './clientSnippets'
 
-const sampleKey: BuildApiKey = {
-  id: 'bkey_1',
-  name: 'Dev Hybrid Key',
-  key: 'sk-build-test-secret',
+const catalogModels: Model[] = [
+  {
+    id: 'gemini-2.5-pro',
+    name: 'Gemini 2.5 Pro',
+    methods: ['generateContent'],
+    input_token_limit: 1_048_576,
+    output_token_limit: 65_536,
+    channels: ['playground'],
+  },
+  {
+    id: 'gemini-2.5-pro-build',
+    name: 'Gemini 2.5 Pro (Build Safe Chat)',
+    methods: ['generateContent'],
+    input_token_limit: 524_288,
+    output_token_limit: 32_768,
+    channels: ['assistant'],
+  },
+  {
+    id: 'gemini-2.5-pro-build-agent',
+    name: 'Gemini 2.5 Pro (Build Coding Agent)',
+    methods: ['generateContent'],
+    input_token_limit: 524_288,
+    output_token_limit: 32_768,
+    channels: ['assistant'],
+  },
+  {
+    id: 'gemini-2.5-flash',
+    name: 'Gemini 2.5 Flash',
+    methods: ['generateContent'],
+    input_token_limit: 1_048_576,
+    output_token_limit: 65_536,
+    channels: ['playground'],
+  },
+  {
+    id: 'gemini-2.5-flash-build',
+    name: 'Gemini 2.5 Flash (Build Safe Chat)',
+    methods: ['generateContent'],
+    input_token_limit: 1_048_576,
+    output_token_limit: 65_536,
+    channels: ['assistant'],
+  },
+  {
+    id: 'gemini-2.5-flash-build-agent',
+    name: 'Gemini 2.5 Flash (Build Coding Agent)',
+    methods: ['generateContent'],
+    input_token_limit: 1_048_576,
+    output_token_limit: 65_536,
+    channels: ['assistant'],
+  },
+]
+
+const hybridKey: BuildApiKey = {
+  id: 'key-hybrid',
+  name: 'Hybrid Agent',
+  key: 'bld_hybrid_secret_1234',
   scope: 'hybrid',
   allow_coding_agent: true,
-  allow_web_search: true,
+  allow_web_search: false,
   enabled: true,
   allowed_accounts: [],
   created_at: '2026-01-01T00:00:00Z',
   requests_today: 0,
 }
 
-void test('resolveBuildBaseModels prefers code_assistant models and derived -build catalog entries', () => {
-  const catalog: Model[] = [
-    {
-      id: 'gemini-3-pro-preview',
-      name: 'Gemini 3 Pro Preview',
-      methods: ['generateContent'],
-      capabilities: { code_assistant: true },
-    },
-    {
-      id: 'gemini-2.5-flash-build',
-      name: 'Gemini 2.5 Flash (Build)',
-      methods: ['generateContent'],
-    },
-    {
-      id: 'gemini-2.5-flash',
-      name: 'Gemini 2.5 Flash',
-      methods: ['generateContent'],
-    },
-    {
-      id: 'imagen-3.0-generate-002',
-      name: 'Imagen 3',
-      methods: ['predict'],
-      capabilities: { image_generation: true },
-    },
-  ]
+const buildOnlyNoAgentKey: BuildApiKey = {
+  id: 'key-build-chat',
+  name: 'Build Safe Chat',
+  key: 'bld_safe_secret_5678',
+  scope: 'build_only',
+  allow_coding_agent: false,
+  allow_web_search: false,
+  enabled: true,
+  allowed_accounts: [],
+  created_at: '2026-01-01T00:00:00Z',
+  requests_today: 0,
+}
 
-  const result = resolveBuildBaseModels(catalog)
-  assert.deepEqual(
-    result.map((m) => m.id),
-    ['gemini-3-pro-preview', 'gemini-2.5-flash'],
-  )
-})
-
-void test('resolveBuildBaseModels falls back to chat models when no build metadata exists', () => {
-  const catalog: Model[] = [
-    {
-      id: 'gemini-2.5-flash',
-      name: 'Gemini 2.5 Flash',
-      methods: ['generateContent', 'streamGenerateContent'],
-    },
-    {
-      id: 'imagen-3.0-generate-002',
-      name: 'Imagen 3',
-      methods: ['generateContent'],
-      capabilities: { image_route: true },
-    },
-  ]
-
-  const result = resolveBuildBaseModels(catalog)
-  assert.deepEqual(
-    result.map((m) => m.id),
-    ['gemini-2.5-flash'],
-  )
-})
-
-void test('resolveBuildBaseModels returns empty list when catalog is empty instead of hardcoded models', () => {
-  const result = resolveBuildBaseModels([])
-  assert.deepEqual(result, [])
-  assert.equal(resolveEffectiveBaseModel('gemini-2.5-pro', result), '')
-
-  const snippet = generateBuildClientSnippet({
-    client: 'opencode',
-    mode: 'unified_suffix',
-    origin: 'http://localhost:3000',
-    baseModel: '',
-    key: sampleKey,
+void describe('filterModelsForKeyScope', () => {
+  void it('blocks all models for Hybrid and Build-only keys during Standby', () => {
+    assert.deepEqual(
+      filterModelsForKeyScope({
+        models: catalogModels,
+        key: hybridKey,
+        buildSafeEnabled: false,
+        strictIsolation: true,
+      }),
+      [],
+    )
+    assert.deepEqual(
+      filterModelsForKeyScope({
+        models: catalogModels,
+        key: buildOnlyNoAgentKey,
+        buildSafeEnabled: false,
+        strictIsolation: false,
+      }),
+      [],
+    )
   })
-  assert.equal(snippet.modelId, MISSING_BASE_MODEL_PLACEHOLDER)
-  assert.ok(!snippet.code.includes('gemini-2.5'))
+
+  void it('hides -build and -build-agent for standard keys when Standby or strictIsolation', () => {
+    const standbyStandard = filterModelsForKeyScope({
+      models: catalogModels,
+      key: null,
+      buildSafeEnabled: false,
+      strictIsolation: false,
+    })
+    assert.deepEqual(
+      standbyStandard.map((m) => m.id),
+      ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    )
+
+    const strictStandard = filterModelsForKeyScope({
+      models: catalogModels,
+      key: null,
+      buildSafeEnabled: true,
+      strictIsolation: true,
+    })
+    assert.deepEqual(
+      strictStandard.map((m) => m.id),
+      ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    )
+  })
+
+  void it('filters models strictly by Build-only and Hybrid scopes when Active', () => {
+    const buildOnly = filterModelsForKeyScope({
+      models: catalogModels,
+      key: buildOnlyNoAgentKey,
+      buildSafeEnabled: true,
+      strictIsolation: true,
+    })
+    assert.deepEqual(
+      buildOnly.map((m) => m.id),
+      ['gemini-2.5-pro-build', 'gemini-2.5-flash-build'],
+    )
+
+    const hybrid = filterModelsForKeyScope({
+      models: catalogModels,
+      key: hybridKey,
+      buildSafeEnabled: true,
+      strictIsolation: true,
+    })
+    assert.equal(hybrid.length, catalogModels.length)
+  })
 })
 
-void test('generateBuildClientSnippet dynamically interpolates selected baseModel for every client', () => {
-  for (const client of BUILD_CLIENTS) {
-    const unified = generateBuildClientSnippet({
-      client: client.id,
-      mode: 'unified_suffix',
-      origin: 'http://localhost:3000',
-      baseModel: 'gemini-3-pro-preview',
-      key: sampleKey,
+void describe('generateBuildClientSnippet (OpenCode)', () => {
+  void it('includes all allowed models with real token limits in all_allowed mode', () => {
+    const snippet = generateBuildClientSnippet({
+      clientId: 'opencode',
+      origin: 'http://localhost:8080',
+      key: hybridKey,
+      baseModelId: 'gemini-2.5-pro',
+      catalogModels,
+      modelSelectionMode: 'all_allowed',
+      defaultProfile: 'coding_agent',
+      buildSafeEnabled: true,
+      strictIsolation: true,
     })
-    assert.ok(
-      unified.code.includes('gemini-3-pro-preview'),
-      `${client.id} unified snippet must include selected baseModel`,
-    )
-    assert.ok(
-      !unified.code.includes('gemini-2.5'),
-      `${client.id} unified snippet must not hardcode gemini-2.5`,
-    )
 
-    const dedicated = generateBuildClientSnippet({
-      client: client.id,
-      mode: 'dedicated_prefix',
-      origin: 'http://localhost:3000',
-      baseModel: 'gemini-2.5-flash',
-      key: sampleKey,
+    const parsed = JSON.parse(snippet.code) as {
+      model: string
+      provider: {
+        aistudio2api: {
+          options: { baseURL: string; apiKey: string }
+          models: Record<string, { name: string; limit: { context: number; output: number } }>
+        }
+      }
+    }
+
+    assert.equal(parsed.model, 'aistudio2api/gemini-2.5-pro-build-agent')
+    assert.equal(parsed.provider.aistudio2api.options.baseURL, 'http://localhost:8080/v1')
+    assert.equal(parsed.provider.aistudio2api.options.apiKey, hybridKey.key)
+    assert.deepEqual(Object.keys(parsed.provider.aistudio2api.models), [
+      'gemini-2.5-pro',
+      'gemini-2.5-pro-build',
+      'gemini-2.5-pro-build-agent',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-build',
+      'gemini-2.5-flash-build-agent',
+    ])
+    assert.deepEqual(parsed.provider.aistudio2api.models['gemini-2.5-pro-build-agent']?.limit, {
+      context: 524_288,
+      output: 32_768,
     })
-    assert.ok(
-      dedicated.code.includes('gemini-2.5-flash'),
-      `${client.id} dedicated snippet must include selected baseModel`,
-    )
-    assert.ok(
-      dedicated.baseUrl.includes('/build'),
-      `${client.id} dedicated baseUrl must include /build prefix`,
-    )
-  }
+  })
+
+  void it('includes only variants of the selected base model in single_base mode', () => {
+    const snippet = generateBuildClientSnippet({
+      clientId: 'opencode',
+      origin: 'http://localhost:8080',
+      key: hybridKey,
+      baseModelId: 'gemini-2.5-pro',
+      catalogModels,
+      modelSelectionMode: 'single_base',
+      defaultProfile: 'playground',
+      buildSafeEnabled: true,
+      strictIsolation: true,
+    })
+
+    const parsed = JSON.parse(snippet.code) as {
+      model: string
+      provider: { aistudio2api: { models: Record<string, unknown> } }
+    }
+
+    assert.equal(parsed.model, 'aistudio2api/gemini-2.5-pro')
+    assert.deepEqual(Object.keys(parsed.provider.aistudio2api.models), [
+      'gemini-2.5-pro',
+      'gemini-2.5-pro-build',
+      'gemini-2.5-pro-build-agent',
+    ])
+  })
+
+  void it('respects Build-only scope without coding agent', () => {
+    assert.deepEqual(allowedProfilesForKey(buildOnlyNoAgentKey), ['safe_chat'])
+
+    const snippet = generateBuildClientSnippet({
+      clientId: 'opencode',
+      origin: 'http://localhost:8080',
+      key: buildOnlyNoAgentKey,
+      baseModelId: 'gemini-2.5-pro',
+      catalogModels,
+      modelSelectionMode: 'all_allowed',
+      defaultProfile: 'coding_agent',
+      buildSafeEnabled: true,
+      strictIsolation: true,
+    })
+
+    const parsed = JSON.parse(snippet.code) as {
+      model: string
+      provider: { aistudio2api: { models: Record<string, unknown> } }
+    }
+
+    assert.equal(parsed.model, 'aistudio2api/gemini-2.5-pro-build')
+    assert.deepEqual(Object.keys(parsed.provider.aistudio2api.models), [
+      'gemini-2.5-pro-build',
+      'gemini-2.5-flash-build',
+    ])
+  })
 })

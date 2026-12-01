@@ -390,7 +390,7 @@ func decodeModelRow(raw json.RawMessage, rowIndex int) (modelEntry, error) {
 		Description:       description,
 		Version:           version,
 		Stage:             modelStageName(stageCode),
-		Methods:           append([]string(nil), methods...),
+		Methods:           append([]string{}, methods...),
 		InputTokenLimit:   inputLimit,
 		OutputTokenLimit:  outputLimit,
 		Capabilities:      capabilities,

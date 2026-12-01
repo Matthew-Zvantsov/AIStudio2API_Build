@@ -193,6 +193,8 @@ type Config struct {
 	Environment []string
 	// BuildChatModels 让公开 API 提供并接受 Build 对话模型（-build）
 	BuildChatModels bool
+	// PublicModelsList 允许无密钥或占位密钥访问只读 GET /v1/models 与 GET /v1beta/models（仅返回安全 Playground 目录）
+	PublicModelsList bool
 	// HideModels 是不在公开 API 中提供的目录模型 ID，逗号分隔
 	HideModels string
 	// GenerateContentAccounts 是被迁移到任务接口的模型改走 GenerateContent 的账户 ID，逗号分隔
@@ -220,7 +222,8 @@ func Default() Config {
 		LogFile:                true,
 		LogMaxTotalMB:          500,
 		BuildNativeNonstream:   true,
-		BuildChatModels:        true,
+		BuildChatModels:        false,
+		PublicModelsList:       true,
 		NonstreamKeepalive:     true,
 		SearchModelAliases:     true,
 		FirstEventHedge:        FirstEventHedgeOff,
@@ -320,6 +323,7 @@ var configSetters = map[string]func(*Config, string) error{
 		return nil
 	},
 	"BUILD_CHAT_MODELS":         boolSetter("BUILD_CHAT_MODELS", func(c *Config) *bool { return &c.BuildChatModels }),
+	"PUBLIC_MODELS_LIST":        boolSetter("PUBLIC_MODELS_LIST", func(c *Config) *bool { return &c.PublicModelsList }),
 	"HIDE_MODELS":               textSetter(func(c *Config) *string { return &c.HideModels }, strings.TrimSpace),
 	"GENERATE_CONTENT_ACCOUNTS": textSetter(func(c *Config) *string { return &c.GenerateContentAccounts }, strings.TrimSpace),
 	"SILLYTAVERN_API_KEYS":      textSetter(func(c *Config) *string { return &c.SillyTavernAPIKeys }, strings.TrimSpace),
@@ -647,6 +651,7 @@ func (c Config) envValues() map[string]string {
 		"MEDIA_BASE_URL":           c.MediaBaseURL,
 
 		"BUILD_CHAT_MODELS":         strconv.FormatBool(c.BuildChatModels),
+		"PUBLIC_MODELS_LIST":        strconv.FormatBool(c.PublicModelsList),
 		"HIDE_MODELS":               c.HideModels,
 		"GENERATE_CONTENT_ACCOUNTS": c.GenerateContentAccounts,
 		"SILLYTAVERN_API_KEYS":      c.SillyTavernAPIKeys,

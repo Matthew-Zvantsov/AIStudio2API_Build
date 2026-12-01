@@ -2509,6 +2509,35 @@ export const messages = {
   'access.ep.media': '读取回答中生成的图片或音频',
   'access.ep.live': '打开 Live 实时对话的 WebSocket',
   'access.ep.robotics': '打开 Gemini Robotics 的 WebSocket 流',
+  'settings.publicModelsList': '允许免密钥读取模型列表',
+  'settings.publicModelsListHelp':
+    '允许不带 API 密钥（或带占位密钥）的 GET /v1/models 与 GET /v1beta/models 返回仅包含 Playground 模型的 200 列表，避免客户端健康检查或发现轮询持续产生 401 错误。所有生成接口仍严格校验 API 密钥。',
+  'access.keyStandard': '标准密钥',
+  'access.keyBuildHybrid': 'Hybrid',
+  'access.keyBuildOnly': '仅 Build',
+  'access.buildStandbyWarning':
+    'Build Safe Mode 当前处于 Standby（待机）状态，所有 bld_ 密钥和 -build / -build-agent 路由均被拦截，请先启用 Build Safe Mode。',
+  'access.buildKeyDisabledWarning': '该 Build API 密钥已被停用，所有使用该密钥的请求都会被拒绝。',
+  'access.openBuildMode': '打开 Build Safe Mode',
+  'logs.authClientIP': '来源 IP',
+  'logs.authUserAgent': 'User-Agent',
+  'logs.authSource': '凭据来源',
+  'logs.authKeyHint': '密钥提示',
+  'logs.authReason': '鉴权原因',
+  'logs.authFixHint': '排查建议',
+  'logs.authHint.missing_key':
+    '调用方未携带 API 密钥。请在该客户端配置有效的 PROXY_API_KEY（或 bld_ 密钥），或者在设置中开启“允许免密钥读取模型列表”。',
+  'logs.authHint.invalid_key':
+    '调用方发送的 API 密钥与当前配置的 PROXY_API_KEY 不匹配。请检查后台运行中的客户端（例如 IDE 插件、Open WebUI、代理健康检查）是否仍在使用旧密钥。',
+  'logs.authHint.unknown_build_key':
+    '调用方发送的 bld_ 密钥不存在或已被删除。请在 Build Safe Mode → API Keys 中重新复制有效密钥并更新客户端配置。',
+  'logs.authHint.build_mode_disabled':
+    'Build Safe Mode 当前处于 Standby 状态，所有 bld_ 密钥和 -build / -build-agent 请求均被阻止。请启用 Build Safe Mode 或改用标准密钥。',
+  'logs.authHint.build_key_disabled':
+    '该 bld_ 密钥已在 Build Safe Mode 中被停用。请重新启用该密钥或在客户端更换其他密钥。',
+  'logs.authHint.origin_blocked':
+    '浏览器请求的 Origin 头未获允许。请使用本地客户端或在正确的来源下访问服务。',
+  'logs.repeatedTooltip': '连续发生 {count} 次相同的 401 鉴权失败',
 } as const
 
 export type TranslationKey = keyof typeof messages

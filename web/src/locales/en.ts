@@ -2671,4 +2671,34 @@ export const messages: Record<TranslationKey, string> = {
   'access.ep.media': 'Fetch an image or audio file generated in a response',
   'access.ep.live': 'Open a Live WebSocket session',
   'access.ep.robotics': 'Open a Gemini Robotics WebSocket stream',
+  'settings.publicModelsList': 'Public read-only model discovery',
+  'settings.publicModelsListHelp':
+    'Allow unauthenticated (or placeholder-key) GET /v1/models and GET /v1beta/models requests to return HTTP 200 with Playground-only models so client health checks and discovery polls do not spam 401 errors. All generation endpoints remain strictly key-protected.',
+  'access.keyStandard': 'Standard',
+  'access.keyBuildHybrid': 'Hybrid',
+  'access.keyBuildOnly': 'Build only',
+  'access.buildStandbyWarning':
+    'Build Safe Mode is currently in Standby. All bld_ keys and -build / -build-agent routes are blocked until Build Safe Mode is enabled.',
+  'access.buildKeyDisabledWarning':
+    'This Build API key is disabled and will be rejected by the server until re-enabled.',
+  'access.openBuildMode': 'Open Build Safe Mode',
+  'logs.authClientIP': 'Client IP',
+  'logs.authUserAgent': 'User-Agent',
+  'logs.authSource': 'Auth header',
+  'logs.authKeyHint': 'Key hint',
+  'logs.authReason': 'Auth reason',
+  'logs.authFixHint': 'How to fix',
+  'logs.authHint.missing_key':
+    'The caller sent no API key. Configure a valid PROXY_API_KEY (or bld_ key) in this client, or enable "Public read-only model discovery" in Settings for /v1/models polling.',
+  'logs.authHint.invalid_key':
+    'The API key sent by this caller does not match PROXY_API_KEY. Check background clients (IDE extensions, Open WebUI, OpenCode, or health probes) for a stale key.',
+  'logs.authHint.unknown_build_key':
+    'This bld_ key does not exist or was deleted. Copy an active key from Build Safe Mode → API Keys & Clients and update the caller.',
+  'logs.authHint.build_mode_disabled':
+    'Build Safe Mode is in Standby, so all bld_ keys and -build / -build-agent routes are blocked. Enable Build Safe Mode or switch to a standard key.',
+  'logs.authHint.build_key_disabled':
+    'This bld_ key is disabled in Build Safe Mode. Re-enable it or switch to another active key.',
+  'logs.authHint.origin_blocked':
+    'This browser request was rejected because its Origin header is not allowed.',
+  'logs.repeatedTooltip': '{count} consecutive identical 401 auth failures',
 }

@@ -13,6 +13,8 @@ import UiIcon from './UiIcon.vue'
 import UiSelect, { keepSelected } from './UiSelect.vue'
 import UiSwitch from './UiSwitch.vue'
 
+defineOptions({ name: 'ModelsTable' })
+
 const props = defineProps<{
   models: Model[]
   loading: boolean
@@ -101,13 +103,9 @@ async function setModelAccounts(model: Model, ids: string[]): Promise<void> {
   )
 }
 
-// buildOff 判断模型是 -build / -build-agent 模型且 Build 对话模型与 Build Safe Mode 均未开启
+// buildOff 判断模型是 -build / -build-agent 模型且 Build Safe Mode 未开启
 function buildOff(model: Model): boolean {
-  return (
-    buildChatModel(model) &&
-    props.config?.build_chat_models !== true &&
-    props.buildSafeEnabled !== true
-  )
+  return buildChatModel(model) && props.buildSafeEnabled !== true
 }
 
 // hiddenCount 是在公开 API 中不提供的模型数
@@ -144,7 +142,7 @@ async function saveConfig(changes: Partial<ServiceConfig>, savedNotice: string):
 
 const methods = computed(() =>
   keepSelected(
-    [...new Set(props.models.flatMap((model) => model.methods))].sort((left, right) =>
+    [...new Set(props.models.flatMap((model) => model.methods ?? []))].sort((left, right) =>
       left.localeCompare(right),
     ),
     selectedMethod.value,
@@ -155,14 +153,15 @@ const methods = computed(() =>
 const filteredModels = computed(() => {
   const term = query.value.trim().toLowerCase()
   return props.models.filter((model) => {
+    const modelMethods = model.methods ?? []
     const capabilities = capabilityNames(model, t)
     const matchesQuery =
       term === '' ||
-      [model.id, model.name, model.description ?? '', ...model.methods, ...capabilities].some(
+      [model.id, model.name, model.description ?? '', ...modelMethods, ...capabilities].some(
         (value) => value.toLowerCase().includes(term),
       )
     const matchesMethod =
-      selectedMethod.value === '' || model.methods.includes(selectedMethod.value)
+      selectedMethod.value === '' || modelMethods.includes(selectedMethod.value)
     const matchesVisibility =
       visibility.value === '' ||
       apiVisible(model, props.config, props.buildSafeEnabled === true) ===
@@ -173,7 +172,7 @@ const filteredModels = computed(() => {
 
 // hiddenHelp 返回在 AI Studio 官网中隐藏的模型的说明，其他模型为 null
 function hiddenHelp(model: Model): TranslationKey | null {
-  if (model.methods.includes('createDecision')) return 'models.decisionHiddenHelp'
+  if ((model.methods ?? []).includes('createDecision')) return 'models.decisionHiddenHelp'
   return model.hidden ? 'models.hiddenHelp' : null
 }
 
@@ -515,7 +514,9 @@ function modelSummary(model: Model): string {
             t('models.channels')
           }}</span>
           <div
-            v-if="config && channelChoices.length > 2 && detail.methods.includes('generateContent')"
+            v-if="
+              config && channelChoices.length > 2 && (detail.methods ?? []).includes('generateContent')
+            "
             role="group"
             aria-labelledby="model-channel-label"
             class="flex flex-wrap gap-2"
@@ -539,7 +540,7 @@ function modelSummary(model: Model): string {
           </div>
           <div v-else class="flex flex-wrap gap-2">
             <span
-              v-for="channel in detail.channels"
+              v-for="channel in detail.channels ?? []"
               :key="channel"
               class="rounded border border-green-900/50 bg-green-900/20 px-2 py-1 text-xs text-green-300"
             >
@@ -561,7 +562,7 @@ function modelSummary(model: Model): string {
           <span class="mb-2 block text-xs text-gray-500">{{ t('models.methods') }}</span>
           <div class="flex flex-wrap gap-2">
             <span
-              v-for="method in detail.methods"
+              v-for="method in detail.methods ?? []"
               :key="method"
               class="rounded border border-blue-900/50 bg-blue-900/20 px-2 py-1 font-mono text-xs text-blue-300"
             >

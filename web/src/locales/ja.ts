@@ -2659,4 +2659,34 @@ export const messages: Record<TranslationKey, string> = {
   'access.ep.media': '回答で生成された画像や音声を取得',
   'access.ep.live': 'Live のリアルタイム会話の WebSocket を開く',
   'access.ep.robotics': 'Gemini Robotics の WebSocket ストリームを開く',
+  'settings.publicModelsList': 'モデル一覧の読み取り専用公開',
+  'settings.publicModelsListHelp':
+    'API キーなし（またはプレースホルダーキー）の GET /v1/models および GET /v1beta/models に対して、Playground モデルのみを HTTP 200 で返します。クライアントのヘルスチェックによる 401 エラー連発を防ぎつつ、生成エンドポイントは引き続き厳格にキーを検証します。',
+  'access.keyStandard': '標準キー',
+  'access.keyBuildHybrid': 'Hybrid',
+  'access.keyBuildOnly': 'Build 専用',
+  'access.buildStandbyWarning':
+    'Build Safe Mode は現在 Standby です。Build Safe Mode を有効にするまで、すべての bld_ キーと -build / -build-agent ルートはブロックされます。',
+  'access.buildKeyDisabledWarning':
+    'この Build API キーは無効化されているため、再有効化するまでサーバーに拒否されます。',
+  'access.openBuildMode': 'Build Safe Mode を開く',
+  'logs.authClientIP': 'クライアント IP',
+  'logs.authUserAgent': 'User-Agent',
+  'logs.authSource': '認証ヘッダー',
+  'logs.authKeyHint': 'キーのヒント',
+  'logs.authReason': '認証エラー理由',
+  'logs.authFixHint': '対処方法',
+  'logs.authHint.missing_key':
+    'API キーが送信されていません。クライアントに有効な PROXY_API_KEY（または bld_ キー）を設定するか、設定で「モデル一覧の読み取り専用公開」を有効にしてください。',
+  'logs.authHint.invalid_key':
+    '送信された API キーが現在の PROXY_API_KEY と一致しません。バックグラウンドのクライアント（IDE 拡張、Open WebUI、ヘルスチェックなど）に古いキーが残っていないか確認してください。',
+  'logs.authHint.unknown_build_key':
+    'この bld_ キーは存在しないか削除されています。Build Safe Mode で有効なキーをコピーしてクライアント設定を更新してください。',
+  'logs.authHint.build_mode_disabled':
+    'Build Safe Mode が Standby のため、すべての bld_ キーと -build / -build-agent ルートがブロックされています。Build Safe Mode を有効にするか標準キーに切り替えてください。',
+  'logs.authHint.build_key_disabled':
+    'この bld_ キーは Build Safe Mode で無効化されています。再有効化するか別のキーを使用してください。',
+  'logs.authHint.origin_blocked':
+    '許可されていない Origin ヘッダーのためリクエストが拒否されました。',
+  'logs.repeatedTooltip': '同一の 401 認証エラーが連続 {count} 回発生',
 }

@@ -6,6 +6,8 @@ export interface LogRow {
   entry: AdminLog
   events: AdminLog[]
   stage?: LogStage
+  repeatCount?: number
+  lastTime?: string
 }
 
 // LogStageState 是分阶段运行日志的进行状态
@@ -274,9 +276,24 @@ export function requestSources(row: LogRow): string[] {
   return sources.size > 0 ? [...sources] : [row.entry.source]
 }
 
-// groupLogs 按请求标识合并生命周期、按来源与阶段名合并分阶段运行日志，并保持服务事件的原始顺序；previous 中事件相同的行沿用原对象
+// authRepeatSignature 返回可折叠连续重复 401 鉴权失败行的签名，非 401 或多步骤请求返回 null
+function authRepeatSignature(row: LogRow): string | null {
+  const req = row.entry.request
+  if (!req || req.status !== 401 || row.events.length !== 1) return null
+  return [
+    req.method ?? '',
+    req.path ?? '',
+    String(req.status),
+    req.client_ip ?? '',
+    req.user_agent ?? '',
+    req.auth_reason ?? '',
+    req.error ?? '',
+  ].join('|')
+}
+
+// groupLogs 按请求标识合并生命周期、按来源与阶段名合并分阶段运行日志，并把连续相同的 401 鉴权失败折叠为带 ×N 计数的单行；previous 中事件相同的行沿用原对象
 export function groupLogs(logs: AdminLog[], previous: ReadonlyMap<string, LogRow>): LogRow[] {
-  const rows: LogRow[] = []
+  const rawRows: LogRow[] = []
   const requests = new Map<string, LogRow>()
   const stages = new Map<string, StageRow>()
   for (const entry of logs) {
@@ -285,15 +302,34 @@ export function groupLogs(logs: AdminLog[], previous: ReadonlyMap<string, LogRow
     if (row) {
       row.events.push(entry)
       row.entry = { ...entry, request: { ...row.entry.request!, ...entry.request! } }
-    } else if (id || !groupStage(rows, stages, entry)) {
-      const next = { key: id || entryKey(entry), entry, events: [entry] }
-      rows.push(next)
+    } else if (id || !groupStage(rawRows, stages, entry)) {
+      const next: LogRow = { key: id || entryKey(entry), entry, events: [entry] }
+      rawRows.push(next)
       if (id) requests.set(id, next)
     }
   }
+
+  const rows: LogRow[] = []
+  let prevSig: string | null = null
+  for (const row of rawRows) {
+    const sig = authRepeatSignature(row)
+    const last = rows.at(-1)
+    if (sig !== null && sig === prevSig && last !== undefined) {
+      last.repeatCount = (last.repeatCount ?? 1) + 1
+      last.lastTime = row.entry.time
+      last.entry = row.entry
+      last.events = [row.entry]
+      continue
+    }
+    prevSig = sig
+    rows.push(row)
+  }
+
   return rows.map((row) => {
     const old = previous.get(row.key)
     return old !== undefined &&
+      old.repeatCount === row.repeatCount &&
+      old.lastTime === row.lastTime &&
       old.events.length === row.events.length &&
       old.events[0] === row.events[0] &&
       old.events.at(-1) === row.events.at(-1)

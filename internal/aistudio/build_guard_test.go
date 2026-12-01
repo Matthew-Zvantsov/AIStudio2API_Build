@@ -87,9 +87,21 @@ func TestBuildGuardKeyLifecycleAndAppletCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateKey failed: %v", err)
 	}
+	// In Standby (default disabled), MatchAPIKey must reject bld_ keys with 403 build_mode_disabled
+	if matched, err := g.MatchAPIKey([]string{created.Key}); err == nil || matched != nil {
+		t.Fatalf("expected Standby MatchAPIKey to block bld_ key, got matched=%v err=%v", matched, err)
+	} else if guardErr, ok := err.(*BuildGuardError); !ok || guardErr.Status != http.StatusForbidden || guardErr.Code != "build_mode_disabled" {
+		t.Fatalf("expected 403 build_mode_disabled in Standby, got %#v", err)
+	}
+
+	cfg := g.Config()
+	cfg.Enabled = true
+	if _, err := g.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig failed: %v", err)
+	}
 	matched, err := g.MatchAPIKey([]string{created.Key})
 	if err != nil || matched == nil || matched.ID != created.ID {
-		t.Fatalf("MatchAPIKey failed: matched=%v err=%v", matched, err)
+		t.Fatalf("MatchAPIKey failed when enabled: matched=%v err=%v", matched, err)
 	}
 
 	g.RecordKeyUsage(created.ID)
@@ -254,3 +266,46 @@ func TestBuildGuardSnapshotNonNilSlicesAndRouteTest(t *testing.T) {
 		t.Fatalf("expected coding_agent route test to be blocked for non-agent key, got %+v", decBlocked)
 	}
 }
+
+func TestBuildGuardStandbyLockdown(t *testing.T) {
+	g := NewBuildGuard("")
+	hybridKey, err := g.CreateKey("Hybrid", BuildKeyScopeHybrid, true, true, nil)
+	if err != nil {
+		t.Fatalf("CreateKey hybrid failed: %v", err)
+	}
+	buildOnlyKey, err := g.CreateKey("BuildOnly", BuildKeyScopeBuildOnly, true, true, nil)
+	if err != nil {
+		t.Fatalf("CreateKey buildOnly failed: %v", err)
+	}
+
+	// Standby must block both hybrid and build_only keys in MatchAPIKey
+	for _, k := range []BuildAPIKey{hybridKey, buildOnlyKey} {
+		_, matchErr := g.MatchAPIKey([]string{k.Key})
+		guardErr, ok := matchErr.(*BuildGuardError)
+		if !ok || guardErr.Status != http.StatusForbidden || guardErr.Code != "build_mode_disabled" {
+			t.Fatalf("expected 403 build_mode_disabled for %s key in Standby, got %#v", k.Scope, matchErr)
+		}
+	}
+
+	// Standby must block -build and -build-agent even without a bld_ key
+	for _, modelID := range []string{"gemini-2.5-pro-build", "gemini-2.5-pro-build-agent"} {
+		_, prepErr := g.PrepareGenerateRequest(context.Background(), GenerateRequest{Model: modelID})
+		guardErr, ok := prepErr.(*BuildGuardError)
+		if !ok || guardErr.Status != http.StatusForbidden || guardErr.Code != "build_mode_disabled" {
+			t.Fatalf("expected 403 build_mode_disabled for %s in Standby, got %#v", modelID, prepErr)
+		}
+	}
+
+	// Regular playground model without bld_ key still passes in Standby
+	if _, prepErr := g.PrepareGenerateRequest(context.Background(), GenerateRequest{Model: "gemini-2.5-pro"}); prepErr != nil {
+		t.Fatalf("expected regular Playground model to pass in Standby, got %v", prepErr)
+	}
+
+	// Route test in Standby blocks bld_ key even on Playground model
+	pool := []BuildAccountSummary{{ID: "acc-1", Label: "sandbox@example.com", Enabled: true, State: AccountReady}}
+	dec := g.EvaluateRouteTest(pool, &hybridKey, string(hybridKey.Scope), ResolveBuildModelRoute("/v1/chat/completions", "gemini-2.5-pro"), false)
+	if dec.Allowed || dec.Code != "build_mode_disabled" {
+		t.Fatalf("expected route test to block hybrid key in Standby, got %+v", dec)
+	}
+}
+

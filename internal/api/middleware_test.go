@@ -10,7 +10,7 @@ import (
 
 func TestAuthMiddlewarePriorityAndMatching(t *testing.T) {
 	requiredKey := "secret-123"
-	handler := authMiddleware(func() string { return requiredKey }, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := authMiddleware(func() string { return requiredKey }, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -77,7 +77,7 @@ func TestDynamicAPIKeyHotReload(t *testing.T) {
 	}, 1)
 	pool.SetAPIKeyAccounts(map[string][]string{"key-b": {"acct-b"}, "key-c": {"acct-c"}})
 	var allowed []string
-	handler := browserOriginMiddleware(keySource, authMiddleware(keySource, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := browserOriginMiddleware(keySource, authMiddleware(keySource, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		allowed = pool.ScopedSelection(r.Context(), aistudio.AccountSelection{}).AllowedAccountIDs
 		w.WriteHeader(http.StatusOK)
 	})))
@@ -128,3 +128,77 @@ func TestDynamicAPIKeyHotReload(t *testing.T) {
 		t.Fatalf("cleared key cross-origin: code=%d want 401", code)
 	}
 }
+
+func TestPublicModelsListAndExtraAuthHeaders(t *testing.T) {
+	publicEnabled := true
+	var sawDiscovery bool
+	handler := authMiddleware(
+		func() string { return "secret-key" },
+		func() bool { return publicEnabled },
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sawDiscovery = isPublicModelsDiscovery(r.Context())
+			w.WriteHeader(http.StatusOK)
+		}),
+	)
+
+	// 1. GET /v1/models without key succeeds in discovery mode when enabled
+	sawDiscovery = false
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != http.StatusOK || !sawDiscovery {
+		t.Fatalf("unauth GET /v1/models: code=%d discovery=%v", rec.Code, sawDiscovery)
+	}
+
+	// 2. GET /v1/models with placeholder key succeeds in discovery mode
+	sawDiscovery = false
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer ollama")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !sawDiscovery {
+		t.Fatalf("placeholder GET /v1/models: code=%d discovery=%v", rec.Code, sawDiscovery)
+	}
+
+	// 3. GET /v1/models with real wrong key returns 401
+	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-real-wrong-key")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong key GET /v1/models: code=%d want 401", rec.Code)
+	}
+
+	// 4. POST /v1/chat/completions without key still returns 401
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth POST /v1/chat/completions: code=%d want 401", rec.Code)
+	}
+
+	// 5. api-key and raw Authorization headers authenticate normally
+	for _, tc := range []struct {
+		header string
+		value  string
+	}{
+		{"api-key", "secret-key"},
+		{"Authorization", "secret-key"},
+	} {
+		sawDiscovery = false
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		req.Header.Set(tc.header, tc.value)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || sawDiscovery {
+			t.Fatalf("header %s: code=%d discovery=%v", tc.header, rec.Code, sawDiscovery)
+		}
+	}
+
+	// 6. Disabling PUBLIC_MODELS_LIST makes unauth GET /v1/models return 401
+	publicEnabled = false
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled PUBLIC_MODELS_LIST GET /v1/models: code=%d want 401", rec.Code)
+	}
+}
+

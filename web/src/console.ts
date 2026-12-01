@@ -27,6 +27,20 @@ const accounts = ref<Account[]>([])
 const accountTasks = ref<AccountTask[]>([])
 // catalogModels 是管理目录中的全部模型
 const catalogModels = ref<Model[]>([])
+
+export function normalizeModels(raw: unknown): Model[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item): item is Model => item !== null && typeof item === 'object' && 'id' in item)
+    .map((model) => ({
+      ...model,
+      name: model.name || model.id,
+      methods: Array.isArray(model.methods) ? model.methods : [],
+      channels: Array.isArray(model.channels) ? model.channels : [],
+      capabilities: model.capabilities ?? {},
+    }))
+}
+
 const cooldowns = ref<Cooldown[]>([])
 // requests 是页面打开以来的请求，最近开始的在前，每次变化替换整个数组
 const requests = shallowRef<RequestSummary[]>([])
@@ -183,7 +197,7 @@ async function loadModels(): Promise<void> {
   loading.models = catalogModels.value.length === 0
   errors.models = ''
   try {
-    catalogModels.value = await api.models()
+    catalogModels.value = normalizeModels(await api.models())
   } catch (error) {
     errors.models = errorText(error)
   } finally {
@@ -446,7 +460,7 @@ function handleAdminEvent(event: AdminEvent): void {
     return
   }
   if (event.type === 'models') {
-    catalogModels.value = event.data.models
+    catalogModels.value = normalizeModels(event.data?.models)
     loading.models = false
     return
   }

@@ -282,7 +282,7 @@ interface AdminLogStage {
 }
 
 // RequestLog 对应请求日志的结构化载荷
-interface RequestLog {
+export interface RequestLog {
   id: string
   state: 'running' | 'completed' | 'tool_calls' | 'limited' | 'blocked' | 'failed' | 'cancelled'
   started_at?: string
@@ -294,6 +294,11 @@ interface RequestLog {
   tool_calls?: number
   finish_reason?: string
   error?: string
+  client_ip?: string
+  user_agent?: string
+  auth_source?: string
+  auth_key_hint?: string
+  auth_reason?: string
   input_messages?: number
   input_text_chars?: number
   input_media?: number
@@ -473,6 +478,7 @@ export interface ServiceConfig {
   listen_addr: string
   preview_listen_addr: string
   proxy_api_key: string
+  public_models_list: boolean
   active_listen_addr: string
   reserved_listen_addr: string
   active_preview_listen_addr: string

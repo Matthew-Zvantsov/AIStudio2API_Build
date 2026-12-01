@@ -525,7 +525,9 @@ onMounted(revealCurrentTab)
           v-else-if="currentTab === 'access'"
           :config="config"
           :models="models"
+          :build-state="buildState"
           @settings="openTab('settings')"
+          @open-build="openTab('build')"
         />
         <BuildPanel
           v-else-if="currentTab === 'build'"

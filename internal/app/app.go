@@ -265,7 +265,7 @@ func runServer(ctx context.Context, cfg config.Config, manager *runtimeManager, 
 	manager.previewAddress = previewListener.Addr().String()
 	manager.settings.Store(requestSettingsOf(manager.currentConfig()))
 	apiHandler := api.NewHandler(manager, api.Config{
-		APIKeys: manager.currentAPIKey, Admin: manager, Ledger: manager.ledger, Prompts: manager.prompts, Updates: updater,
+		APIKeys: manager.currentAPIKey, PublicModelsList: manager.currentPublicModelsList, Admin: manager, Ledger: manager.ledger, Prompts: manager.prompts, Updates: updater,
 		AdminAuthEnabled: cfg.AdminAuthEnabled, AdminUsername: cfg.AdminUsername, AdminPassword: cfg.AdminPassword,
 		AdminSessionPath: filepath.Join("runtime", "admin-sessions.json"),
 		MediaDir:         filepath.Join("runtime", "media"), MediaLimit: mediaLimit, MediaLinks: manager.mediaLinks,
@@ -376,6 +376,7 @@ func rootHandler(apiHandler http.Handler) http.Handler {
 	root.Handle("/api/", compressAdmin(apiHandler))
 	root.Handle("/v1/", apiHandler)
 	root.Handle("/v1beta/", apiHandler)
+	root.Handle("/build/", apiHandler)
 	root.Handle("/upload/", apiHandler)
 	root.Handle("/media/", apiHandler)
 	root.Handle("/", webui.Handler())

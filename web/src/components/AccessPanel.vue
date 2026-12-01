@@ -13,6 +13,7 @@ import {
   type EndpointGroup,
 } from '@/access/endpoints'
 import { maskKey, splitKeys } from '@/apikey'
+import { filterModelsForKeyScope } from '@/build/clientSnippets'
 import { useI18n, type TranslationKey } from '@/i18n'
 import { truncateCodePoints } from '@/text'
 import type { IconName } from '@/icons'
@@ -20,7 +21,7 @@ import { formatLogNumber } from '@/logs'
 import { defaultChatModel } from '@/playground/catalog'
 import { useRunningClock } from '@/playground/clock'
 import { errorMessage } from '@/playground/request'
-import type { Model, ServiceConfig } from '@/types'
+import type { BuildApiKey, BuildStateSnapshot, Model, ServiceConfig } from '@/types'
 import { useQueryParam } from '@/url'
 import AccessCode from './AccessCode.vue'
 import ChoiceGrid from './ChoiceGrid.vue'
@@ -31,8 +32,12 @@ import UiIcon from './UiIcon.vue'
 import UiSelect from './UiSelect.vue'
 
 defineOptions({ name: 'AccessPanel' })
-const props = defineProps<{ config: ServiceConfig | null; models: Model[] }>()
-const emit = defineEmits<{ settings: [] }>()
+const props = defineProps<{
+  config: ServiceConfig | null
+  models: Model[]
+  buildState?: BuildStateSnapshot | null
+}>()
+const emit = defineEmits<{ settings: []; openBuild: [] }>()
 const { t, locale } = useI18n()
 
 // origin 是浏览器访问本服务所用的地址，客户端与示例代码以它为服务地址
@@ -75,13 +80,65 @@ const section = useQueryParam<SectionID>(
 )
 const current = computed(() => sections.find((item) => item.id === section.value)!)
 
-// keys 是生效中的 API key，多个 key 用逗号分隔
+// keys 是生效中的标准 API key，多个 key 用逗号分隔
 const keys = computed(() => splitKeys(props.config?.proxy_api_key ?? ''))
-const keyIndex = ref(0)
-const keyShown = ref(false)
-watch(keys, (list) => {
-  if (keyIndex.value >= list.length) keyIndex.value = 0
+const buildSafeEnabled = computed(() => props.buildState?.config.enabled === true)
+const strictIsolation = computed(() => props.buildState?.config.strict_isolation !== false)
+
+interface UnifiedKeyChoice {
+  id: string
+  type: 'standard' | 'build'
+  value: string
+  label: string
+  buildKey: BuildApiKey | null
+}
+
+const keyChoices = computed<UnifiedKeyChoice[]>(() => {
+  const standard: UnifiedKeyChoice[] = keys.value.map((value, index) => ({
+    id: `standard:${index}`,
+    type: 'standard',
+    value,
+    label: `${t('access.keyStandard')} #${index + 1} · ${maskKey(value)}`,
+    buildKey: null,
+  }))
+  const build: UnifiedKeyChoice[] = (props.buildState?.keys ?? []).map((item) => {
+    const scopeLabel =
+      item.scope === 'hybrid' ? t('access.keyBuildHybrid') : t('access.keyBuildOnly')
+    return {
+      id: `build:${item.id}`,
+      type: 'build',
+      value: item.key,
+      label: `${item.name} (${scopeLabel}) · ${maskKey(item.key)}`,
+      buildKey: item,
+    }
+  })
+  return [...standard, ...build]
 })
+
+const selectedKeyId = ref('')
+const keyShown = ref(false)
+watch(
+  keyChoices,
+  (list) => {
+    if (list.length === 0) {
+      selectedKeyId.value = ''
+      return
+    }
+    if (!list.some((item) => item.id === selectedKeyId.value)) {
+      selectedKeyId.value = list[0]!.id
+    }
+  },
+  { immediate: true },
+)
+
+const selectedKeyChoice = computed<UnifiedKeyChoice | null>(
+  () => keyChoices.value.find((item) => item.id === selectedKeyId.value) ?? null,
+)
+const selectedBuildKey = computed<BuildApiKey | null>(() => selectedKeyChoice.value?.buildKey ?? null)
+const selectedBuildBlocked = computed(
+  () => selectedBuildKey.value !== null && (!buildSafeEnabled.value || !selectedBuildKey.value.enabled),
+)
+
 // rowClass 是地址、密钥与客户端字段列表一行的布局：内容列窄时字段名单独一行，宽时三列
 const rowClass =
   'grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-1.5 @lg:grid-cols-[10rem_minmax(0,1fr)_auto]'
@@ -92,11 +149,13 @@ const revealClass =
 
 // placeholderKey 是未设置 API key 时写入配置的 key，此时本地 key 校验关闭，任意值都能调用
 const placeholderKey = 'aistudio2api'
-const key = computed(() => keys.value[keyIndex.value] ?? placeholderKey)
+const key = computed(() => selectedKeyChoice.value?.value ?? placeholderKey)
 
 // masked 在密钥隐藏时把文字中的 API key 显示为圆点，复制时仍用原文
 function masked(text: string): string {
-  return keys.value.length === 0 || keyShown.value ? text : text.replaceAll(key.value, '••••••••')
+  return keyChoices.value.length === 0 || keyShown.value
+    ? text
+    : text.replaceAll(key.value, '••••••••')
 }
 
 // baseUrls 是三种协议的 base URL 与填写说明
@@ -121,8 +180,18 @@ const envCode = computed(() =>
     .join('\n'),
 )
 
-// chatModels 是实时目录中的普通对话模型
-const chatModels = computed(() => props.models.filter(chatModel))
+// scopedModels 按当前所选 API key 与 Build Safe Mode 状态过滤可见模型
+const scopedModels = computed(() =>
+  filterModelsForKeyScope({
+    models: props.models,
+    key: selectedBuildKey.value,
+    buildSafeEnabled: buildSafeEnabled.value,
+    strictIsolation: strictIsolation.value,
+  }),
+)
+
+// chatModels 是当前密钥可用的对话模型
+const chatModels = computed(() => scopedModels.value.filter(chatModel))
 // modelPlaceholder 是目录中没有可用模型时示例中的模型占位
 const modelPlaceholder = 'MODEL_ID'
 
@@ -277,7 +346,7 @@ const clientInput = computed(() => ({
     haiku: tiers.haiku || modelPlaceholder,
   },
   models: chatModels.value,
-  catalog: props.models,
+  catalog: scopedModels.value,
   shell: shell.value,
   protocol: clientProtocol.value,
   t,
@@ -452,19 +521,19 @@ function methodClass(method: string): string {
                     :label="t('access.copyValue').replace('{name}', item.name)"
                   />
                 </li>
-                <li v-if="config !== null && keys.length > 0" :class="rowClass">
+                <li v-if="config !== null && keyChoices.length > 0" :class="rowClass">
                   <div class="col-span-2 text-sm text-gray-200 @lg:col-span-1">
                     {{ t('settings.apiKey') }}
                   </div>
                   <div class="flex min-w-0 items-center gap-2">
                     <UiSelect
-                      v-if="keys.length > 1"
-                      v-model="keyIndex"
-                      class="shrink-0 rounded border border-line bg-canvas px-2 py-1 text-xs text-gray-300"
+                      v-if="keyChoices.length > 1"
+                      v-model="selectedKeyId"
+                      class="max-w-64 shrink-0 rounded border border-line bg-canvas px-2 py-1 text-xs text-gray-300"
                       :aria-label="t('access.keySelect')"
                     >
-                      <option v-for="(item, index) in keys" :key="index" :value="index">
-                        {{ index + 1 }} · {{ maskKey(item) }}
+                      <option v-for="item in keyChoices" :key="item.id" :value="item.id">
+                        {{ item.label }}
                       </option>
                     </UiSelect>
                     <code class="min-w-0 flex-1 truncate font-mono text-sm text-white">{{
@@ -488,7 +557,30 @@ function methodClass(method: string): string {
                 </li>
               </ul>
               <p class="mt-2 text-xs text-gray-500">{{ t('access.keyHelp') }}</p>
-              <div v-if="config !== null && keys.length === 0" class="mt-3 text-sm text-amber-200">
+              <div
+                v-if="selectedBuildBlocked"
+                class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+              >
+                <span class="flex items-start gap-2">
+                  <UiIcon name="warning" :size="14" class="mt-0.5 shrink-0" />
+                  <span>{{
+                    !buildSafeEnabled
+                      ? t('access.buildStandbyWarning')
+                      : t('access.buildKeyDisabledWarning')
+                  }}</span>
+                </span>
+                <button
+                  type="button"
+                  class="shrink-0 font-medium text-blue-300 hover:text-blue-200"
+                  @click="emit('openBuild')"
+                >
+                  {{ t('access.openBuildMode') }}
+                </button>
+              </div>
+              <div
+                v-if="config !== null && keyChoices.length === 0"
+                class="mt-3 text-sm text-amber-200"
+              >
                 <p class="flex items-start gap-2">
                   <UiIcon name="warning" :size="15" class="mt-0.5 shrink-0" />{{
                     t('access.keyNone')
@@ -670,6 +762,18 @@ function methodClass(method: string): string {
               </div>
 
               <div class="flex flex-wrap items-end gap-3 border-b border-line/60 py-4">
+                <label v-if="keyChoices.length > 0" class="flex min-w-0 flex-col gap-1">
+                  <span class="text-xs text-gray-500">{{ t('settings.apiKey') }}</span>
+                  <UiSelect
+                    v-model="selectedKeyId"
+                    class="w-64 max-w-full rounded border border-line bg-canvas px-3 py-2 text-sm text-gray-300"
+                    :aria-label="t('access.keySelect')"
+                  >
+                    <option v-for="item in keyChoices" :key="item.id" :value="item.id">
+                      {{ item.label }}
+                    </option>
+                  </UiSelect>
+                </label>
                 <label v-if="!client.noModel" class="flex min-w-0 flex-col gap-1">
                   <span class="text-xs text-gray-500">{{ t('access.model') }}</span>
                   <UiSelect
@@ -740,7 +844,7 @@ function methodClass(method: string): string {
                   </button>
                 </div>
                 <button
-                  v-if="keys.length > 0"
+                  v-if="keyChoices.length > 0"
                   type="button"
                   :class="revealClass"
                   class="py-1.5"
@@ -748,6 +852,27 @@ function methodClass(method: string): string {
                   @click="keyShown = !keyShown"
                 >
                   {{ keyShown ? t('settings.hide') : t('settings.reveal') }}
+                </button>
+              </div>
+
+              <div
+                v-if="selectedBuildBlocked"
+                class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+              >
+                <span class="flex items-start gap-2">
+                  <UiIcon name="warning" :size="14" class="mt-0.5 shrink-0" />
+                  <span>{{
+                    !buildSafeEnabled
+                      ? t('access.buildStandbyWarning')
+                      : t('access.buildKeyDisabledWarning')
+                  }}</span>
+                </span>
+                <button
+                  type="button"
+                  class="shrink-0 font-medium text-blue-300 hover:text-blue-200"
+                  @click="emit('openBuild')"
+                >
+                  {{ t('access.openBuildMode') }}
                 </button>
               </div>
 

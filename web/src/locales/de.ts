@@ -2715,4 +2715,34 @@ export const messages: Record<TranslationKey, string> = {
   'access.ep.media': 'In einer Antwort erzeugtes Bild oder Audio abrufen',
   'access.ep.live': 'Live-WebSocket-Sitzung öffnen',
   'access.ep.robotics': 'Gemini-Robotics-WebSocket-Stream öffnen',
+  'settings.publicModelsList': 'Öffentliche Modell-Erkennung (nur lesend)',
+  'settings.publicModelsListHelp':
+    'Erlaubt GET /v1/models und GET /v1beta/models ohne Schlüssel (oder mit Platzhalter-Schlüssel) eine HTTP-200-Antwort nur mit Playground-Modellen, damit Client-Healthchecks keine 401-Fehlerflut erzeugen. Alle Generierungs-Endpunkte bleiben streng geschützt.',
+  'access.keyStandard': 'Standard',
+  'access.keyBuildHybrid': 'Hybrid',
+  'access.keyBuildOnly': 'Nur Build',
+  'access.buildStandbyWarning':
+    'Build Safe Mode befindet sich im Standby. Alle bld_-Schlüssel sowie -build- und -build-agent-Routen sind bis zur Aktivierung gesperrt.',
+  'access.buildKeyDisabledWarning':
+    'Dieser Build-API-Schlüssel ist deaktiviert und wird bis zur Reaktivierung abgelehnt.',
+  'access.openBuildMode': 'Build Safe Mode öffnen',
+  'logs.authClientIP': 'Client-IP',
+  'logs.authUserAgent': 'User-Agent',
+  'logs.authSource': 'Auth-Header',
+  'logs.authKeyHint': 'Schlüssel-Hinweis',
+  'logs.authReason': 'Auth-Grund',
+  'logs.authFixHint': 'Lösungsvorschlag',
+  'logs.authHint.missing_key':
+    'Es wurde kein API-Schlüssel gesendet. Konfigurieren Sie einen gültigen PROXY_API_KEY (oder bld_-Schlüssel) im Client oder aktivieren Sie die öffentliche Modell-Erkennung in den Einstellungen.',
+  'logs.authHint.invalid_key':
+    'Der gesendete API-Schlüssel stimmt nicht mit PROXY_API_KEY überein. Prüfen Sie Hintergrund-Clients (IDE-Erweiterungen, Open WebUI, Healthchecks) auf veraltete Schlüssel.',
+  'logs.authHint.unknown_build_key':
+    'Dieser bld_-Schlüssel existiert nicht oder wurde gelöscht. Kopieren Sie einen aktiven Schlüssel aus Build Safe Mode → API Keys.',
+  'logs.authHint.build_mode_disabled':
+    'Build Safe Mode ist im Standby, daher sind alle bld_-Schlüssel und -build/-build-agent-Routen gesperrt. Aktivieren Sie Build Safe Mode oder verwenden Sie einen Standardschlüssel.',
+  'logs.authHint.build_key_disabled':
+    'Dieser bld_-Schlüssel ist in Build Safe Mode deaktiviert. Aktivieren Sie ihn erneut oder nutzen Sie einen anderen Schlüssel.',
+  'logs.authHint.origin_blocked':
+    'Diese Browser-Anfrage wurde abgelehnt, da der Origin-Header nicht zulässig ist.',
+  'logs.repeatedTooltip': '{count} identische 401-Fehler in Folge',
 }

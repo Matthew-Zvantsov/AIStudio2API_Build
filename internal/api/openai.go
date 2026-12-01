@@ -171,10 +171,13 @@ func LookupPublicModel(models []aistudio.Model, id string) (aistudio.Model, bool
 	return aistudio.Model{}, false
 }
 
-// publicModels 返回按搜索设置投影的实时目录，读取失败时按 Anthropic-Version 写出对应协议的错误
+// publicModels 返回按搜索设置投影的实时目录，读取失败时按 Anthropic-Version 写出对应协议的错误；生成服务未启动时对模型列表发现返回空列表 200
 func (s *server) publicModels(w http.ResponseWriter, r *http.Request) ([]aistudio.Model, bool) {
 	models, err := s.service.Models(r.Context())
 	if err != nil {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" && codeFromError(err, "") == "service_stopped" {
+			return []aistudio.Model{}, true
+		}
 		if shouldWriteRequestError(r, err) {
 			if r.Header.Get("Anthropic-Version") != "" {
 				writeAnthropicRequestError(w, err)

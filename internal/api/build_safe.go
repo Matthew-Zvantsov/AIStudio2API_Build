@@ -30,15 +30,26 @@ func filterModelsForBuildScope(r *http.Request, models []aistudio.Model) []aistu
 	key := aistudio.BuildKeyFromContext(r.Context())
 	prefixProfile := aistudio.BuildProfileFromContext(r.Context())
 
+	if isPublicModelsDiscovery(r.Context()) {
+		out := make([]aistudio.Model, 0, len(models))
+		for _, m := range models {
+			if aistudio.IsAssistantModelID(m.ID) {
+				continue
+			}
+			out = append(out, m)
+		}
+		return out
+	}
+
 	if prefixProfile == aistudio.BuildProfileSafeChat || prefixProfile == aistudio.BuildProfileCodingAgent {
 		if !cfg.Enabled {
-			return nil
+			return []aistudio.Model{}
 		}
 		if cfg.StrictIsolation && key == nil {
-			return nil
+			return []aistudio.Model{}
 		}
 		if prefixProfile == aistudio.BuildProfileCodingAgent && key != nil && !key.AllowCodingAgent {
-			return nil
+			return []aistudio.Model{}
 		}
 		out := make([]aistudio.Model, 0, len(models))
 		for _, m := range models {
@@ -50,6 +61,10 @@ func filterModelsForBuildScope(r *http.Request, models []aistudio.Model) []aistu
 			}
 		}
 		return out
+	}
+
+	if !cfg.Enabled && key != nil {
+		return []aistudio.Model{}
 	}
 
 	allowBuild := cfg.Enabled && (key != nil || !cfg.StrictIsolation)

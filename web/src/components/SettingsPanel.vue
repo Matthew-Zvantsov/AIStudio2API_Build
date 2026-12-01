@@ -72,6 +72,7 @@ const sections: {
       'listen_addr',
       'preview_listen_addr',
       'proxy_api_key',
+      'public_models_list',
       'api_key_accounts',
       'auth_states',
       'media_output',
@@ -812,6 +813,16 @@ async function saveConfig(): Promise<void> {
                 v-model:revealed="revealKey"
                 input-id="setting-api-key"
               />
+            </SettingRow>
+            <SettingRow
+              :label="t('settings.publicModelsList')"
+              control-id="setting-public-models-list"
+              :description="t('settings.publicModelsListHelp')"
+              effect="immediate"
+              :changed="changedFields.has('public_models_list')"
+              :env="environmentKey('public_models_list')"
+            >
+              <UiSwitch id="setting-public-models-list" v-model="form.public_models_list" />
             </SettingRow>
             <SettingRow
               v-if="accounts.length > 0"

@@ -548,6 +548,16 @@ func (g *BuildGuard) MatchAPIKey(candidates []string) (*BuildAPIKey, error) {
 		}
 		for _, item := range g.keys {
 			if constantTimeStringEqual(cand, item.Key) {
+				if !g.config.Enabled {
+					msg := fmt.Sprintf("Build Safe Mode is in Standby. Enable Build Safe Mode to use API key %q.", item.Name)
+					g.appendEventLocked("warn", "auth", "", "", item.Name, "", msg)
+					g.saveLocked()
+					return nil, &BuildGuardError{
+						Status:  http.StatusForbidden,
+						Code:    "build_mode_disabled",
+						Message: msg,
+					}
+				}
 				if !item.Enabled {
 					return nil, &BuildGuardError{
 						Status:  http.StatusForbidden,
@@ -880,6 +890,13 @@ func (g *BuildGuard) PrepareGenerateRequest(ctx context.Context, request Generat
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	if buildKey != nil && !g.config.Enabled {
+		msg := fmt.Sprintf("Build Safe Mode is in Standby. Enable Build Safe Mode to use API key %q.", buildKey.Name)
+		g.appendEventLocked("warn", "auth", "", "", keyName, profile, msg)
+		g.saveLocked()
+		return request, &BuildGuardError{Status: http.StatusForbidden, Code: "build_mode_disabled", Message: msg}
+	}
+
 	if profile == BuildProfilePlayground {
 		if buildKey != nil && buildKey.Scope == BuildKeyScopeBuildOnly {
 			msg := fmt.Sprintf("API key %q is scoped to Build only. Use a -build model, /build/v1 prefix, or a Hybrid key for Playground.", buildKey.Name)
@@ -891,13 +908,10 @@ func (g *BuildGuard) PrepareGenerateRequest(ctx context.Context, request Generat
 	}
 
 	if !g.config.Enabled {
-		if prefixProfile != BuildProfilePlayground {
-			msg := "Build Safe Mode is currently disabled. Enable it in the Build console tab first."
-			g.appendEventLocked("warn", "auth", "", "", keyName, profile, msg)
-			g.saveLocked()
-			return request, &BuildGuardError{Status: http.StatusForbidden, Code: "build_mode_disabled", Message: msg}
-		}
-		return request, nil
+		msg := "Build Safe Mode is currently in Standby. Enable it in the Build Safe Mode tab to use -build or -build-agent models."
+		g.appendEventLocked("warn", "auth", "", "", keyName, profile, msg)
+		g.saveLocked()
+		return request, &BuildGuardError{Status: http.StatusForbidden, Code: "build_mode_disabled", Message: msg}
 	}
 
 	if g.config.StrictIsolation && buildKey == nil {
@@ -1002,6 +1016,14 @@ func (g *BuildGuard) EvaluateRouteTest(
 		return decision
 	}
 
+	if key != nil && !g.config.Enabled {
+		return record("warn", "auth", BuildRouteTestDecision{
+			Allowed: false,
+			Status:  http.StatusForbidden,
+			Code:    "build_mode_disabled",
+			Message: fmt.Sprintf("Build Safe Mode is in Standby. Enable it to use managed API key %q.", key.Name),
+		})
+	}
 	if key != nil && !key.Enabled {
 		return record("warn", "auth", BuildRouteTestDecision{
 			Allowed: false,
@@ -1040,7 +1062,7 @@ func (g *BuildGuard) EvaluateRouteTest(
 			Allowed: false,
 			Status:  http.StatusForbidden,
 			Code:    "build_mode_disabled",
-			Message: "Build Safe Mode is currently disabled. Enable it in the Build console tab first.",
+			Message: "Build Safe Mode is currently in Standby. Enable it in the Build Safe Mode tab first.",
 		})
 	}
 

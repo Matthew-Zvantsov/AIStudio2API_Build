@@ -285,6 +285,38 @@ const headingTooltip = computed(() => {
   return parts.join(' ')
 })
 
+// repeatCount 是连续折叠的相同 401 鉴权失败次数
+const repeatCount = computed(() => props.row.repeatCount ?? 1)
+
+// authSummaryLine 在错误摘要行展示调用方 IP、User-Agent 与鉴权原因，未展开即可定位来源
+const authSummaryLine = computed(() => {
+  const req = request.value
+  const parts: string[] = []
+  if (req.error) parts.push(logText(req.error))
+  if (req.client_ip) parts.push(req.client_ip)
+  if (req.user_agent) parts.push(req.user_agent)
+  if (req.auth_source && req.auth_source !== 'none') parts.push(req.auth_source)
+  if (req.auth_key_hint) parts.push(req.auth_key_hint)
+  return parts.join(' · ')
+})
+
+const authHintKeys: Record<string, TranslationKey> = {
+  missing_key: 'logs.authHint.missing_key',
+  invalid_key: 'logs.authHint.invalid_key',
+  unknown_build_key: 'logs.authHint.unknown_build_key',
+  build_mode_disabled: 'logs.authHint.build_mode_disabled',
+  build_key_disabled: 'logs.authHint.build_key_disabled',
+  origin_blocked: 'logs.authHint.origin_blocked',
+}
+
+// authFixHint 为 401 / 403 鉴权失败提供可执行的修复建议
+const authFixHint = computed(() => {
+  const reason = request.value.auth_reason
+  if (reason && authHintKeys[reason]) return t(authHintKeys[reason])
+  if (request.value.status === 401) return t('logs.authHint.invalid_key')
+  return ''
+})
+
 // stepTooltip 返回运行中当前步骤的完整文字，供截断时悬停显示
 const stepTooltip = computed(() =>
   currentStep.value ? formatLine(trimmed(currentStep.value), { part: 'inline' }) : '',
@@ -311,9 +343,17 @@ const bodyParts = computed(() =>
 <template>
   <div class="log-op request-log">
     <UiDisclosure v-model="open" />
-    <span class="log-state" :class="`log-state-${request.state}`">{{
-      request.status ?? t('logs.running')
-    }}</span>
+    <span
+      v-tooltip="
+        repeatCount > 1
+          ? t('logs.repeatedTooltip').replace('{count}', String(repeatCount))
+          : undefined
+      "
+      class="log-state"
+      :class="`log-state-${request.state}`"
+      >{{ request.status ?? t('logs.running')
+      }}<template v-if="repeatCount > 1"> ×{{ number(repeatCount) }}</template></span
+    >
     <span
       v-tooltip.overflow="headingTooltip"
       class="log-op-main request-heading"
@@ -350,10 +390,10 @@ const bodyParts = computed(() =>
     }}</span>
     <p
       v-if="request.error"
-      v-tooltip.overflow="logText(request.error)"
+      v-tooltip.overflow="authSummaryLine"
       class="log-op-row request-error request-error-summary"
     >
-      {{ logText(request.error) }}
+      {{ authSummaryLine }}
     </p>
     <p
       v-else-if="request.state === 'blocked' || request.state === 'limited'"
@@ -439,6 +479,26 @@ const bodyParts = computed(() =>
             <dt>{{ t('logs.errorDetail') }}</dt>
             <dd class="request-error-detail">{{ logText(request.error) }}</dd>
           </template>
+          <template v-if="request.client_ip">
+            <dt>{{ t('logs.authClientIP') }}</dt>
+            <dd class="font-mono">{{ request.client_ip }}</dd>
+          </template>
+          <template v-if="request.user_agent">
+            <dt>{{ t('logs.authUserAgent') }}</dt>
+            <dd class="font-mono">{{ request.user_agent }}</dd>
+          </template>
+          <template v-if="request.auth_source">
+            <dt>{{ t('logs.authSource') }}</dt>
+            <dd class="font-mono">{{ request.auth_source }}</dd>
+          </template>
+          <template v-if="request.auth_key_hint">
+            <dt>{{ t('logs.authKeyHint') }}</dt>
+            <dd class="font-mono">{{ request.auth_key_hint }}</dd>
+          </template>
+          <template v-if="request.auth_reason">
+            <dt>{{ t('logs.authReason') }}</dt>
+            <dd class="font-mono">{{ request.auth_reason }}</dd>
+          </template>
           <template v-if="request.finish_reason">
             <dt>{{ t('logs.finishReason') }}</dt>
             <dd>
@@ -449,6 +509,16 @@ const bodyParts = computed(() =>
             </dd>
           </template>
         </dl>
+        <div
+          v-if="authFixHint"
+          class="mb-2.5 flex items-start gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-200"
+        >
+          <UiIcon name="warning" :size="14" class="mt-0.5 shrink-0" />
+          <div>
+            <strong class="font-medium text-amber-100">{{ t('logs.authFixHint') }}:</strong>
+            {{ authFixHint }}
+          </div>
+        </div>
         <ol class="request-timeline">
           <template v-for="(item, index) in timeline" :key="index">
             <RequestStep

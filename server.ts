@@ -9,6 +9,8 @@ import {
   evaluateBuildGuard,
   filterVisibleModelsForClient,
   generateBuildKeySecret,
+  isDiscoveryPlaceholderKey,
+  maskApiKey,
   parseModelAndRoute,
   pickNaturalAppletTitle,
   resolveApiKeyAuth,
@@ -72,6 +74,20 @@ interface AdminLog {
   source: string
   message: string
   event: string
+  request?: {
+    id: string
+    state: string
+    method?: string
+    path?: string
+    status?: number
+    duration_ms?: number
+    error?: string
+    client_ip?: string
+    user_agent?: string
+    auth_source?: string
+    auth_key_hint?: string
+    auth_reason?: string
+  }
 }
 
 interface SavedPrompt {
@@ -393,15 +409,31 @@ function checkSameOrigin(req: IncomingMessage): boolean {
   }
 }
 
-function extractRequestApiKeyCandidates(req: IncomingMessage, url: URL): string[] {
+interface RequestKeyCandidate {
+  value: string
+  source: string
+}
+
+function extractRequestApiKeyCandidatesWithSource(req: IncomingMessage, url: URL): RequestKeyCandidate[] {
   const authHeader = String(req.headers.authorization ?? '').trim()
   const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : ''
+  const rawAuth = !bearer && authHeader && !authHeader.includes(' ') ? authHeader : ''
   return [
-    String(req.headers['x-goog-api-key'] ?? '').trim(),
-    String(req.headers['x-api-key'] ?? '').trim(),
-    bearer,
-    (url.searchParams.get('key') ?? '').trim(),
-  ].filter(Boolean)
+    { value: String(req.headers['x-goog-api-key'] ?? '').trim(), source: 'x-goog-api-key' },
+    { value: String(req.headers['x-api-key'] ?? '').trim(), source: 'x-api-key' },
+    { value: String(req.headers['api-key'] ?? '').trim(), source: 'api-key' },
+    { value: bearer, source: 'authorization_bearer' },
+    { value: rawAuth, source: 'authorization_raw' },
+    { value: (url.searchParams.get('key') ?? '').trim(), source: 'query_key' },
+  ].filter((item) => item.value.length > 0)
+}
+
+function requestClientIP(req: IncomingMessage): string {
+  const xff = String(req.headers['x-forwarded-for'] ?? '').trim()
+  if (xff) return xff.split(',')[0]!.trim()
+  const realIp = String(req.headers['x-real-ip'] ?? '').trim()
+  if (realIp) return realIp
+  return req.socket.remoteAddress ?? ''
 }
 
 let logs: AdminLog[] = [
@@ -451,6 +483,7 @@ let serviceConfig: Record<string, unknown> = {
   listen_addr: `0.0.0.0:${PORT}`,
   preview_listen_addr: '',
   proxy_api_key: '',
+  public_models_list: true,
   active_listen_addr: `0.0.0.0:${PORT}`,
   reserved_listen_addr: '',
   active_preview_listen_addr: '',
@@ -1305,8 +1338,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       const targetPath = String(body.pathname ?? '/v1/models')
       const targetModel = String(body.model ?? 'gemini-2.5-pro-build')
       const auth = targetKey
-        ? resolveApiKeyAuth([targetKey.key], String(serviceConfig.proxy_api_key ?? ''), buildKeys)
-        : resolveApiKeyAuth([], String(serviceConfig.proxy_api_key ?? ''), buildKeys)
+        ? resolveApiKeyAuth([targetKey.key], String(serviceConfig.proxy_api_key ?? ''), buildKeys, buildConfig.enabled)
+        : resolveApiKeyAuth([], String(serviceConfig.proxy_api_key ?? ''), buildKeys, buildConfig.enabled)
       const visible = filterVisibleModelsForClient(models, auth, targetPath, buildConfig)
       const route = parseModelAndRoute(targetPath, targetModel)
       const accountStates = accounts.map((acc) => ensureBuildAccount(acc))
@@ -1352,20 +1385,79 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     pathname.startsWith('/build/')
 
   if (isPublicProxyPath) {
-    const auth = resolveApiKeyAuth(
-      extractRequestApiKeyCandidates(req, url),
+    const provided = extractRequestApiKeyCandidatesWithSource(req, url)
+    const rawCandidates = provided.map((item) => item.value)
+    let auth = resolveApiKeyAuth(
+      rawCandidates,
       String(serviceConfig.proxy_api_key ?? ''),
       buildKeys,
+      buildConfig.enabled,
     )
+    let isPublicDiscovery = false
+    const isModelsListRoute =
+      method === 'GET' &&
+      routeInfo.viaPrefix === 'none' &&
+      (normalizedPath === '/v1/models' || normalizedPath === '/v1beta/models')
+
+    if (
+      !auth.ok &&
+      auth.status === 401 &&
+      isModelsListRoute &&
+      serviceConfig.public_models_list !== false &&
+      provided.every((item) => isDiscoveryPlaceholderKey(item.value))
+    ) {
+      auth = { ok: true, keyKind: 'open' }
+      isPublicDiscovery = true
+    }
+
     if (!auth.ok) {
-      sendJSON(res, auth.status ?? 401, {
+      const first = provided[0]
+      const status = auth.status ?? 401
+      const reason =
+        status === 403 && auth.code
+          ? auth.code
+          : !first
+            ? 'missing_key'
+            : first.value.startsWith('bld_')
+              ? 'unknown_build_key'
+              : 'invalid_key'
+      const logEntry: AdminLog = {
+        time: nowISO(),
+        level: 'ERROR',
+        source: 'request',
+        message: 'Request failed',
+        event: 'request.finished',
+        request: {
+          id: `req_${crypto.randomBytes(6).toString('hex')}`,
+          state: 'failed',
+          method,
+          path: pathname,
+          status,
+          duration_ms: 0,
+          error: auth.message ?? 'Invalid API Key',
+          client_ip: requestClientIP(req),
+          user_agent: String(req.headers['user-agent'] ?? '').slice(0, 160),
+          auth_source: first?.source ?? 'none',
+          auth_key_hint: first ? maskApiKey(first.value) : '',
+          auth_reason: reason,
+        },
+      }
+      logs.push(logEntry)
+      if (logs.length > 500) logs = logs.slice(-500)
+      broadcastEvent({ type: 'log', data: logEntry })
+      sendJSON(res, status, {
         error: { code: auth.code ?? 'invalid_api_key', message: auth.message ?? 'Unauthorized' },
       })
       return true
     }
 
     if (normalizedPath === '/v1/models' && method === 'GET') {
-      const visible = filterVisibleModelsForClient(models, auth, pathname, buildConfig)
+      const visible =
+        serviceState !== 'RUNNING'
+          ? []
+          : isPublicDiscovery
+            ? models.filter((m) => !m.id.endsWith('-build') && !m.id.endsWith('-build-agent'))
+            : filterVisibleModelsForClient(models, auth, pathname, buildConfig)
       sendJSON(res, 200, {
         object: 'list',
         data: visible.map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'google' })),
@@ -1373,7 +1465,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       return true
     }
     if (normalizedPath === '/v1beta/models' && method === 'GET') {
-      const visible = filterVisibleModelsForClient(models, auth, pathname, buildConfig)
+      const visible =
+        serviceState !== 'RUNNING'
+          ? []
+          : isPublicDiscovery
+            ? models.filter((m) => !m.id.endsWith('-build') && !m.id.endsWith('-build-agent'))
+            : filterVisibleModelsForClient(models, auth, pathname, buildConfig)
       sendJSON(res, 200, {
         models: visible.map((m) => ({
           name: `models/${m.id}`,

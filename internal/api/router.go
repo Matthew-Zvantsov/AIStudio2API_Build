@@ -18,7 +18,9 @@ type Config struct {
 	// PickPath 以系统对话框选择账户目录并返回选中的路径，用户取消时返回空串；只在桌面版提供
 	PickPath func(start string) (string, error)
 	// APIKeys 返回当前生效的逗号分隔 API key
-	APIKeys          func() string
+	APIKeys func() string
+	// PublicModelsList 返回是否允许无密钥或占位密钥调用只读的 GET /v1/models 与 GET /v1beta/models
+	PublicModelsList func() bool
 	Admin            AdminService
 	AdminAuthEnabled bool
 	AdminUsername    string
@@ -171,7 +173,7 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("GET /health", corsMiddleware(http.HandlerFunc(s.handleHealth)))
 	keys := config.APIKeys
-	publicHandler := bodyLimitMiddleware(browserOriginMiddleware(keys, authMiddleware(keys, accountContextMiddleware(requestEncodingMiddleware(requestBodyMiddleware(config.Ledger, waitLaunchMiddleware(config.WaitLaunch, s.catalogRead, public)))))))
+	publicHandler := bodyLimitMiddleware(browserOriginMiddleware(keys, authMiddleware(keys, config.PublicModelsList, accountContextMiddleware(requestEncodingMiddleware(requestBodyMiddleware(config.Ledger, waitLaunchMiddleware(config.WaitLaunch, s.catalogRead, public)))))))
 	loggedHandler := requestLoggingMiddleware(config.Admin, corsMiddleware(publicHandler))
 	buildPrefixedHandler := buildPrefixMiddleware(loggedHandler)
 	root.Handle("/v1/", loggedHandler)

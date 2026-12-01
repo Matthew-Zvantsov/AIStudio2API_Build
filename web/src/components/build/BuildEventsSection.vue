@@ -2,8 +2,9 @@
 import { computed, ref } from 'vue'
 import { api } from '@/api'
 import { useI18n } from '@/i18n'
-import type { BuildEventKind, BuildSecurityEvent, BuildStateSnapshot } from '@/types'
+import type { BuildEventKind, BuildStateSnapshot } from '@/types'
 import UiIcon from '@/components/UiIcon.vue'
+import UiSelect from '@/components/UiSelect.vue'
 
 const props = defineProps<{
   state: BuildStateSnapshot
@@ -15,49 +16,37 @@ const emit = defineEmits<{
 }>()
 
 const { errorText } = useI18n()
-
-const selectedKind = ref<'all' | BuildEventKind>('all')
+const severityFilter = ref<'all' | 'info' | 'warn' | 'error'>('all')
+const kindFilter = ref<'all' | BuildEventKind>('all')
 const clearing = ref(false)
 
-const kinds: { id: 'all' | BuildEventKind; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'auth', label: 'Auth' },
-  { id: 'profile', label: 'Profile' },
-  { id: 'pacing', label: 'Pacing' },
-  { id: 'quota', label: 'Quota' },
-  { id: 'applet', label: 'Applet' },
-  { id: 'quarantine', label: 'Quarantine' },
-  { id: 'config', label: 'Config' },
-]
-
-const events = computed<BuildSecurityEvent[]>(() =>
-  Array.isArray(props.state.events) ? props.state.events : [],
-)
-
 const filteredEvents = computed(() =>
-  selectedKind.value === 'all'
-    ? events.value
-    : events.value.filter((event) => event.kind === selectedKind.value),
+  props.state.events.filter((event) => {
+    if (severityFilter.value !== 'all' && event.severity !== severityFilter.value) return false
+    if (kindFilter.value !== 'all' && event.kind !== kindFilter.value) return false
+    return true
+  }),
 )
 
-function severityClass(severity: BuildSecurityEvent['severity']): string {
-  if (severity === 'error') return 'text-red-300'
-  if (severity === 'warn') return 'text-amber-300'
-  return 'text-blue-400'
+function severityBadge(severity: 'info' | 'warn' | 'error'): string {
+  if (severity === 'error') return 'border-red-500/40 bg-red-500/10 text-red-300'
+  if (severity === 'warn') return 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+  return 'border-line bg-raised text-gray-300'
 }
 
-function formatTime(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  return date.toLocaleTimeString([], {
+function formatTime(time: string): string {
+  const date = new Date(time)
+  if (Number.isNaN(date.getTime())) return time
+  return date.toLocaleString([], {
+    month: 'short',
+    day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
   })
 }
 
-async function clearLog(): Promise<void> {
+async function clearEvents(): Promise<void> {
   clearing.value = true
   try {
     const next = await api.clearBuildEvents()
@@ -73,79 +62,81 @@ async function clearLog(): Promise<void> {
 
 <template>
   <div class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex flex-wrap items-center gap-1.5">
-        <button
-          v-for="item in kinds"
-          :key="item.id"
-          type="button"
-          class="rounded border px-2.5 py-1 text-xs font-medium transition"
-          :class="
-            selectedKind === item.id
-              ? 'border-blue-500 bg-blue-600 text-white'
-              : 'border-line bg-panel text-gray-400 hover:border-line-strong hover:text-white'
-          "
-          @click="selectedKind = item.id"
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-panel px-5 py-3.5"
+    >
+      <div class="flex flex-wrap items-center gap-2">
+        <UiSelect
+          v-model="severityFilter"
+          class="rounded border border-line bg-canvas px-2.5 py-1.5 text-xs text-gray-200"
+          aria-label="Filter by severity"
         >
-          {{ item.label }}
-        </button>
+          <option value="all">All severities</option>
+          <option value="error">Errors</option>
+          <option value="warn">Warnings</option>
+          <option value="info">Info</option>
+        </UiSelect>
+        <UiSelect
+          v-model="kindFilter"
+          class="rounded border border-line bg-canvas px-2.5 py-1.5 text-xs text-gray-200"
+          aria-label="Filter by category"
+        >
+          <option value="all">All categories</option>
+          <option value="auth">Auth</option>
+          <option value="profile">Profile</option>
+          <option value="pacing">Pacing</option>
+          <option value="quota">Quota</option>
+          <option value="applet">Applet</option>
+          <option value="quarantine">Quarantine</option>
+          <option value="config">Config</option>
+        </UiSelect>
+        <span class="text-xs text-gray-500 tabular-nums">
+          {{ filteredEvents.length }} events
+        </span>
       </div>
 
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 rounded border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-gray-200 transition hover:border-red-500/60 hover:text-red-300 disabled:opacity-50"
-        :disabled="clearing || events.length === 0"
-        @click="clearLog"
+        class="inline-flex items-center gap-1.5 rounded border border-line-strong bg-raised px-3 py-1.5 text-xs text-gray-300 transition hover:text-white disabled:opacity-50"
+        :disabled="clearing || props.state.events.length === 0"
+        @click="clearEvents"
       >
-        <UiIcon
-          :name="clearing ? 'spinner' : 'trash'"
-          :size="13"
-          :class="clearing ? 'animate-spin' : ''"
-        />
-        <span>Clear log</span>
+        <UiIcon name="trash" :size="13" />
+        <span>Clear Log</span>
       </button>
     </div>
 
     <div
       v-if="filteredEvents.length === 0"
-      class="rounded-lg border border-line bg-panel px-6 py-12 text-center"
+      class="rounded-lg border border-line bg-panel py-12 text-center text-sm text-gray-500"
     >
-      <UiIcon name="logs" :size="20" class="mx-auto text-gray-500" />
-      <p class="mt-2 text-sm font-medium text-gray-200">No security events recorded</p>
-      <p class="mt-1 text-xs text-gray-500">
-        Guardrail decisions, key updates, applet rotations, and route test checks will appear here.
-      </p>
+      No security events match the current filter.
     </div>
 
-    <div v-else class="overflow-hidden rounded-lg border border-line bg-panel">
-      <div class="divide-y divide-line/60">
-        <div
-          v-for="event in filteredEvents"
-          :key="event.id"
-          class="flex flex-wrap items-start gap-3 px-4 py-3 text-xs"
+    <div v-else class="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
+      <div
+        v-for="event in filteredEvents"
+        :key="event.id"
+        class="flex flex-wrap items-start gap-3 px-4 py-3 text-xs"
+      >
+        <span class="w-32 shrink-0 font-mono text-gray-500 tabular-nums">
+          {{ formatTime(event.time) }}
+        </span>
+        <span
+          class="rounded border px-1.5 py-0.5 font-mono text-[11px] uppercase"
+          :class="severityBadge(event.severity)"
         >
-          <span class="shrink-0 font-mono text-[11px] text-gray-500 tabular-nums">
-            {{ formatTime(event.time) }}
-          </span>
-          <span
-            class="w-12 shrink-0 font-mono text-[11px] font-semibold uppercase"
-            :class="severityClass(event.severity)"
-          >
-            {{ event.severity }}
-          </span>
-          <span class="w-20 shrink-0 font-mono text-[11px] text-gray-400 uppercase">
-            {{ event.kind }}
-          </span>
-          <div class="min-w-0 flex-1">
-            <p class="text-gray-200">{{ event.message }}</p>
-            <div
-              v-if="event.account_label || event.key_name || event.profile"
-              class="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-gray-500"
-            >
-              <span v-if="event.account_label">account={{ event.account_label }}</span>
-              <span v-if="event.key_name">key={{ event.key_name }}</span>
-              <span v-if="event.profile">profile={{ event.profile }}</span>
-            </div>
+          {{ event.severity }}
+        </span>
+        <span class="rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-[11px] text-gray-400">
+          {{ event.kind }}
+        </span>
+        <div class="min-w-0 flex-1 space-y-1">
+          <p class="text-gray-200">{{ event.message }}</p>
+          <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-gray-500">
+            <span v-if="event.account_label">Account: {{ event.account_label }}</span>
+            <span v-if="event.key_name">Key: {{ event.key_name }}</span>
+            <span v-if="event.profile">Profile: {{ event.profile }}</span>
           </div>
         </div>
       </div>

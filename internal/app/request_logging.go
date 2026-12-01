@@ -25,6 +25,8 @@ func requestLogData(entry api.AccessLog) *api.RequestLog {
 		FirstEventMS: float64(entry.FirstEvent) / float64(time.Millisecond), UpstreamBytes: entry.UpstreamBytes,
 		QueueMS: float64(entry.QueueWait) / float64(time.Millisecond), ProofMS: float64(entry.Proof.Total) / float64(time.Millisecond),
 		Channel: entry.Channel,
+		ClientIP: entry.ClientIP, UserAgent: entry.UserAgent,
+		AuthSource: entry.AuthSource, AuthKeyHint: entry.AuthKeyHint, AuthReason: entry.AuthReason,
 	}
 	if entry.Proof.Total > 0 {
 		data.ProofPhases = &api.RequestLogProofPhases{ProofPhasesMS: api.ProofPhasesMS{

@@ -1031,7 +1031,14 @@ func (p *AccountPool) CatalogModels(models []Model) []Model {
 	defer p.mu.Unlock()
 	catalog := make([]Model, len(models))
 	for index, model := range models {
-		model.Channels = p.modelChannelsLocked(model, false)
+		channels := p.modelChannelsLocked(model, false)
+		if channels == nil {
+			channels = []string{}
+		}
+		model.Channels = channels
+		if model.Methods == nil {
+			model.Methods = []string{}
+		}
 		catalog[index] = model
 	}
 	return callableFirst(catalog)
@@ -1043,7 +1050,14 @@ func (p *AccountPool) PublicModels(models []Model) []Model {
 	defer p.mu.Unlock()
 	public := make([]Model, 0, len(models))
 	for _, model := range models {
-		model.Channels = p.modelChannelsLocked(model, false)
+		channels := p.modelChannelsLocked(model, false)
+		if channels == nil {
+			channels = []string{}
+		}
+		model.Channels = channels
+		if model.Methods == nil {
+			model.Methods = []string{}
+		}
 		if len(model.Channels) == 0 && len(p.modelChannelsLocked(model, true)) == 0 {
 			continue
 		}

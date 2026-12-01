@@ -2726,4 +2726,34 @@ export const messages: Record<TranslationKey, string> = {
   'access.ep.media': 'Récupérer une image ou un audio généré dans une réponse',
   'access.ep.live': 'Ouvrir une session WebSocket Live',
   'access.ep.robotics': 'Ouvrir un flux WebSocket Gemini Robotics',
+  'settings.publicModelsList': 'Découverte publique des modèles (lecture seule)',
+  'settings.publicModelsListHelp':
+    'Autorise les requêtes GET /v1/models et GET /v1beta/models sans clé (ou avec clé fictive) à renvoyer HTTP 200 avec uniquement les modèles Playground, évitant les erreurs 401 répétées lors des sondes clients. Tous les points de génération restent strictement protégés.',
+  'access.keyStandard': 'Standard',
+  'access.keyBuildHybrid': 'Hybrid',
+  'access.keyBuildOnly': 'Build uniquement',
+  'access.buildStandbyWarning':
+    'Build Safe Mode est en Standby. Toutes les clés bld_ et les routes -build / -build-agent sont bloquées tant qu’il n’est pas activé.',
+  'access.buildKeyDisabledWarning':
+    'Cette clé Build API est désactivée et sera rejetée jusqu’à sa réactivation.',
+  'access.openBuildMode': 'Ouvrir Build Safe Mode',
+  'logs.authClientIP': 'IP client',
+  'logs.authUserAgent': 'User-Agent',
+  'logs.authSource': 'En-tête d’auth',
+  'logs.authKeyHint': 'Indice de clé',
+  'logs.authReason': 'Motif d’auth',
+  'logs.authFixHint': 'Comment corriger',
+  'logs.authHint.missing_key':
+    'Aucune clé API n’a été envoyée. Configurez un PROXY_API_KEY (ou une clé bld_) dans ce client, ou activez la découverte publique des modèles dans les réglages.',
+  'logs.authHint.invalid_key':
+    'La clé API envoyée ne correspond pas à PROXY_API_KEY. Vérifiez vos clients en arrière-plan (extensions IDE, Open WebUI, sondes) pour une ancienne clé.',
+  'logs.authHint.unknown_build_key':
+    'Cette clé bld_ n’existe pas ou a été supprimée. Copiez une clé active depuis Build Safe Mode → API Keys.',
+  'logs.authHint.build_mode_disabled':
+    'Build Safe Mode est en Standby : toutes les clés bld_ et les routes -build / -build-agent sont bloquées. Activez Build Safe Mode ou utilisez une clé standard.',
+  'logs.authHint.build_key_disabled':
+    'Cette clé bld_ est désactivée dans Build Safe Mode. Réactivez-la ou utilisez une autre clé.',
+  'logs.authHint.origin_blocked':
+    'Cette requête navigateur a été rejetée car son en-tête Origin n’est pas autorisé.',
+  'logs.repeatedTooltip': '{count} échecs 401 identiques consécutifs',
 }
