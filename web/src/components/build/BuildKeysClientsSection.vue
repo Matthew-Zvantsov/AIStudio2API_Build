@@ -3,11 +3,9 @@ import { computed, reactive, ref, watch } from 'vue'
 import { api } from '@/api'
 import { maskKey } from '@/apikey'
 import {
-  allowedProfilesForKey,
   extractBaseChatModels,
   generateBuildClientSnippet,
   type BuildClientId,
-  type BuildDefaultProfile,
   type BuildModelSelectionMode,
 } from '@/build/clientSnippets'
 import { useI18n } from '@/i18n'
@@ -55,7 +53,6 @@ const selectedKeyId = ref('')
 const clientId = ref<BuildClientId>('opencode')
 const modelSelectionMode = ref<BuildModelSelectionMode>('all_allowed')
 const baseModelId = ref('')
-const defaultProfile = ref<BuildDefaultProfile>('coding_agent')
 
 const clientTabs: { id: BuildClientId; label: string }[] = [
   { id: 'opencode', label: 'OpenCode' },
@@ -104,26 +101,6 @@ const selectedKey = computed<BuildApiKey | null>(
   () => props.state.keys.find((item) => item.id === selectedKeyId.value) ?? null,
 )
 
-const availableProfiles = computed<BuildDefaultProfile[]>(() =>
-  allowedProfilesForKey(selectedKey.value),
-)
-
-watch(
-  availableProfiles,
-  (profiles) => {
-    if (!profiles.includes(defaultProfile.value)) {
-      defaultProfile.value = profiles.at(-1) ?? 'safe_chat'
-    }
-  },
-  { immediate: true },
-)
-
-const profileLabels: Record<BuildDefaultProfile, string> = {
-  playground: 'Playground (Standard)',
-  safe_chat: 'Safe Chat (-build)',
-  coding_agent: 'Coding Agent (-build-agent)',
-}
-
 const supportsModelModeToggle = computed(
   () => clientId.value === 'opencode' || clientId.value === 'cherry-studio',
 )
@@ -136,7 +113,6 @@ const snippet = computed(() =>
     baseModelId: baseModelId.value || 'gemini-2.5-pro',
     catalogModels: props.models,
     modelSelectionMode: modelSelectionMode.value,
-    defaultProfile: defaultProfile.value,
     buildSafeEnabled: props.state.config.enabled,
     strictIsolation: props.state.config.strict_isolation,
   }),
@@ -424,29 +400,20 @@ async function runRouteTest(): Promise<void> {
           class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
         >
           <span>
-            Model catalog is currently empty. Start the service or refresh to load live model IDs
-            and token limits.
+            Model catalog is currently empty. Start the service to load live model IDs and token
+            limits.
           </span>
-          <div class="flex items-center gap-2">
-            <button
-              type="button"
-              class="rounded border border-amber-400/40 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-500/20"
-              @click="emit('refresh')"
-            >
-              Refresh catalog
-            </button>
-            <button
-              v-if="props.serviceState === 'stopped'"
-              type="button"
-              class="rounded bg-green-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-green-500"
-              @click="emit('startService')"
-            >
-              Start service
-            </button>
-          </div>
+          <button
+            v-if="props.serviceState === 'stopped'"
+            type="button"
+            class="rounded bg-green-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-green-500"
+            @click="emit('startService')"
+          >
+            Start service
+          </button>
         </div>
 
-        <div class="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+        <div class="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <label class="space-y-1 text-xs text-gray-400">
             <span>API Key</span>
             <UiSelect
@@ -477,18 +444,6 @@ async function runRouteTest(): Promise<void> {
               type="text"
               class="w-full rounded border border-line bg-canvas px-3 py-2 font-mono text-xs text-white focus:border-blue-500 focus:outline-none"
             />
-          </label>
-
-          <label class="space-y-1 text-xs text-gray-400">
-            <span>Default profile</span>
-            <UiSelect
-              v-model="defaultProfile"
-              class="w-full rounded border border-line bg-canvas px-3 py-2 text-xs text-white"
-            >
-              <option v-for="profile in availableProfiles" :key="profile" :value="profile">
-                {{ profileLabels[profile] }}
-              </option>
-            </UiSelect>
           </label>
 
           <div v-if="supportsModelModeToggle" class="space-y-1 text-xs text-gray-400">
@@ -591,7 +546,7 @@ async function runRouteTest(): Promise<void> {
         class="mt-4 rounded-md border p-3.5 text-xs"
         :class="
           routeResult.decision.allowed
-            ? 'border-green-500/40 bg-green-500/10 text-green-200'
+            ? 'border-green-500/40 bg-green-500/10 text-green-300'
             : 'border-red-500/40 bg-red-500/10 text-red-200'
         "
       >
