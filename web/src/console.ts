@@ -52,6 +52,10 @@ export function normalizeBuildSnapshot(raw: BuildStateSnapshot): BuildStateSnaps
   const keysList = Array.isArray(raw.keys)
     ? raw.keys.map((key) => ({
         ...key,
+        agent_tool_mode:
+          key.agent_tool_mode === 'text_protocol' || key.agent_tool_mode === 'mcp_tunnel'
+            ? key.agent_tool_mode
+            : ('ask_question' as const),
         allowed_accounts: Array.isArray(key.allowed_accounts) ? key.allowed_accounts : [],
       }))
     : []

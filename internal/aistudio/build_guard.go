@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +54,81 @@ const (
 	SafeChatToolReject SafeChatToolPolicy = "reject"
 	SafeChatToolStrip  SafeChatToolPolicy = "strip"
 )
+
+// AgentToolMode 表示 Coding Agent (-build-agent) 密钥使用的客户端工具传输方式
+type AgentToolMode string
+
+const (
+	// AgentToolModeAskQuestion 是默认的兼容模式：Markdown function_calls + ask_question
+	AgentToolModeAskQuestion AgentToolMode = "ask_question"
+	// AgentToolModeTextProtocol 是范式 1：紧凑 TS 签名 + 随机 nonce XML 标签 + 工具别名 + Natural EOS（不使用 ask_question）
+	AgentToolModeTextProtocol AgentToolMode = "text_protocol"
+	// AgentToolModeMCPTunnel 是范式 2A：经 HTTPS 隧道与虚拟 MCP 桥接 + 挂起生成，工具仍由客户端 IDE/CLI 执行
+	AgentToolModeMCPTunnel AgentToolMode = "mcp_tunnel"
+)
+
+// ErrBuildKeyNotFound 表示指定 ID 的受管 Build API key 不存在
+var ErrBuildKeyNotFound = errors.New("API key not found")
+
+// NormalizeAgentToolMode 规范化工具传输模式，空值默认回退到 ask_question
+func NormalizeAgentToolMode(mode AgentToolMode) AgentToolMode {
+	switch AgentToolMode(strings.TrimSpace(string(mode))) {
+	case AgentToolModeTextProtocol:
+		return AgentToolModeTextProtocol
+	case AgentToolModeMCPTunnel:
+		return AgentToolModeMCPTunnel
+	default:
+		return AgentToolModeAskQuestion
+	}
+}
+
+// ValidateAgentToolMode 校验客户端提交的工具传输模式
+func ValidateAgentToolMode(mode AgentToolMode) (AgentToolMode, error) {
+	trimmed := AgentToolMode(strings.TrimSpace(string(mode)))
+	if trimmed == "" {
+		return AgentToolModeAskQuestion, nil
+	}
+	switch trimmed {
+	case AgentToolModeAskQuestion, AgentToolModeTextProtocol, AgentToolModeMCPTunnel:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("invalid agent_tool_mode %q (expected ask_question, text_protocol, or mcp_tunnel)", mode)
+	}
+}
+
+// ValidateMCPBridgeURL 校验虚拟 MCP 隧道的公开 HTTPS 地址，拒绝非 HTTPS、内嵌凭据或本地/私网目标
+func ValidateMCPBridgeURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > 512 {
+		return "", errors.New("mcp_bridge_url must be at most 512 characters")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid mcp_bridge_url: %w", err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return "", errors.New("mcp_bridge_url must use https://")
+	}
+	if parsed.User != nil {
+		return "", errors.New("mcp_bridge_url must not contain embedded credentials")
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	if host == "" {
+		return "", errors.New("mcp_bridge_url must include a valid host")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return "", errors.New("mcp_bridge_url must point to a public tunnel host, not localhost")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() {
+			return "", errors.New("mcp_bridge_url must not target loopback or private IP addresses")
+		}
+	}
+	return trimmed, nil
+}
 
 const (
 	assistantAgentModelSuffix = "-build-agent"
@@ -191,12 +268,26 @@ type BuildAPIKey struct {
 	Key              string        `json:"key"`
 	Scope            BuildKeyScope `json:"scope"`
 	AllowCodingAgent bool          `json:"allow_coding_agent"`
+	AgentToolMode    AgentToolMode `json:"agent_tool_mode"`
+	MCPBridgeURL     string        `json:"mcp_bridge_url,omitempty"`
 	AllowWebSearch   bool          `json:"allow_web_search"`
 	Enabled          bool          `json:"enabled"`
 	AllowedAccounts  []string      `json:"allowed_accounts"`
 	CreatedAt        time.Time     `json:"created_at"`
 	LastUsedAt       *time.Time    `json:"last_used_at,omitempty"`
 	RequestsToday    int           `json:"requests_today"`
+}
+
+// BuildKeyOptions 定义创建或更新受管 Build API key 时的完整参数
+type BuildKeyOptions struct {
+	Name             string
+	Scope            BuildKeyScope
+	AllowCodingAgent bool
+	AgentToolMode    AgentToolMode
+	MCPBridgeURL     string
+	AllowWebSearch   bool
+	Enabled          bool
+	AllowedAccounts  []string
 }
 
 // BuildAccountPolicy 保存单个账户在 Build 模式下的授权、隔离、配额、应用轮换与熔断状态
@@ -464,8 +555,11 @@ func (g *BuildGuard) loadLocked() error {
 		g.keys = make([]*BuildAPIKey, 0)
 	}
 	for _, key := range g.keys {
-		if key != nil && key.AllowedAccounts == nil {
-			key.AllowedAccounts = make([]string, 0)
+		if key != nil {
+			if key.AllowedAccounts == nil {
+				key.AllowedAccounts = make([]string, 0)
+			}
+			key.AgentToolMode = NormalizeAgentToolMode(key.AgentToolMode)
 		}
 	}
 	if state.Events != nil {
@@ -592,14 +686,38 @@ func (g *BuildGuard) KeyByID(id string) *BuildAPIKey {
 	return nil
 }
 
-// CreateKey 生成并保存一个新的 Hybrid 或 Build-only API key
+// CreateKey 生成并保存一个新的 Hybrid 或 Build-only API key（默认使用 ask_question 工具模式）
 func (g *BuildGuard) CreateKey(name string, scope BuildKeyScope, allowCodingAgent, allowWebSearch bool, allowedAccounts []string) (BuildAPIKey, error) {
-	name = strings.TrimSpace(name)
+	return g.CreateKeyWithOptions(BuildKeyOptions{
+		Name:             name,
+		Scope:            scope,
+		AllowCodingAgent: allowCodingAgent,
+		AgentToolMode:    AgentToolModeAskQuestion,
+		AllowWebSearch:   allowWebSearch,
+		Enabled:          true,
+		AllowedAccounts:  allowedAccounts,
+	})
+}
+
+// CreateKeyWithOptions 生成并保存带工具传输模式配置的受管 Build API key
+func (g *BuildGuard) CreateKeyWithOptions(opts BuildKeyOptions) (BuildAPIKey, error) {
+	name := strings.TrimSpace(opts.Name)
 	if name == "" {
 		return BuildAPIKey{}, errors.New("API key name is required")
 	}
-	if scope != BuildKeyScopeHybrid && scope != BuildKeyScopeBuildOnly {
-		return BuildAPIKey{}, fmt.Errorf("invalid key scope %q", scope)
+	if opts.Scope != BuildKeyScopeHybrid && opts.Scope != BuildKeyScopeBuildOnly {
+		return BuildAPIKey{}, fmt.Errorf("invalid key scope %q", opts.Scope)
+	}
+	mode, err := ValidateAgentToolMode(opts.AgentToolMode)
+	if err != nil {
+		return BuildAPIKey{}, err
+	}
+	bridgeURL, err := ValidateMCPBridgeURL(opts.MCPBridgeURL)
+	if err != nil {
+		return BuildAPIKey{}, err
+	}
+	if opts.AllowCodingAgent && mode == AgentToolModeMCPTunnel && bridgeURL == "" {
+		return BuildAPIKey{}, errors.New("mcp_bridge_url is required when agent_tool_mode is mcp_tunnel")
 	}
 	secret, err := GenerateBuildAPIKey()
 	if err != nil {
@@ -611,46 +729,79 @@ func (g *BuildGuard) CreateKey(name string, scope BuildKeyScope, allowCodingAgen
 		ID:               "bkey_" + hex.EncodeToString(idBytes),
 		Name:             name,
 		Key:              secret,
-		Scope:            scope,
-		AllowCodingAgent: allowCodingAgent,
-		AllowWebSearch:   allowWebSearch,
+		Scope:            opts.Scope,
+		AllowCodingAgent: opts.AllowCodingAgent,
+		AgentToolMode:    mode,
+		MCPBridgeURL:     bridgeURL,
+		AllowWebSearch:   opts.AllowWebSearch,
 		Enabled:          true,
-		AllowedAccounts:  cloneNonNilStrings(allowedAccounts),
+		AllowedAccounts:  cloneNonNilStrings(opts.AllowedAccounts),
 		CreatedAt:        g.now().UTC(),
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.keys = append([]*BuildAPIKey{key}, g.keys...)
-	g.appendEventLocked("info", "auth", "", "", key.Name, "", fmt.Sprintf("Created %s API key %q (coding_agent=%t)", key.Scope, key.Name, key.AllowCodingAgent))
+	g.appendEventLocked("info", "auth", "", "", key.Name, "", fmt.Sprintf("Created %s API key %q (coding_agent=%t, tool_mode=%s)", key.Scope, key.Name, key.AllowCodingAgent, key.AgentToolMode))
 	g.saveLocked()
 	return *key, nil
 }
 
-// UpdateKey 更新已有受管 API key 的名称、范围、权限或启用状态
+// UpdateKey 更新已有受管 API key 的名称、范围、权限或启用状态（保留原有 agent_tool_mode 与 mcp_bridge_url）
 func (g *BuildGuard) UpdateKey(id string, name string, scope BuildKeyScope, allowCodingAgent, allowWebSearch, enabled bool, allowedAccounts []string) (BuildAPIKey, error) {
-	name = strings.TrimSpace(name)
+	existing := g.KeyByID(id)
+	if existing == nil {
+		return BuildAPIKey{}, ErrBuildKeyNotFound
+	}
+	return g.UpdateKeyWithOptions(id, BuildKeyOptions{
+		Name:             name,
+		Scope:            scope,
+		AllowCodingAgent: allowCodingAgent,
+		AgentToolMode:    existing.AgentToolMode,
+		MCPBridgeURL:     existing.MCPBridgeURL,
+		AllowWebSearch:   allowWebSearch,
+		Enabled:          enabled,
+		AllowedAccounts:  allowedAccounts,
+	})
+}
+
+// UpdateKeyWithOptions 更新已有受管 API key 的完整配置，包括 agent_tool_mode 与 mcp_bridge_url
+func (g *BuildGuard) UpdateKeyWithOptions(id string, opts BuildKeyOptions) (BuildAPIKey, error) {
+	name := strings.TrimSpace(opts.Name)
 	if name == "" {
 		return BuildAPIKey{}, errors.New("API key name is required")
 	}
-	if scope != BuildKeyScopeHybrid && scope != BuildKeyScopeBuildOnly {
-		return BuildAPIKey{}, fmt.Errorf("invalid key scope %q", scope)
+	if opts.Scope != BuildKeyScopeHybrid && opts.Scope != BuildKeyScopeBuildOnly {
+		return BuildAPIKey{}, fmt.Errorf("invalid key scope %q", opts.Scope)
+	}
+	mode, err := ValidateAgentToolMode(opts.AgentToolMode)
+	if err != nil {
+		return BuildAPIKey{}, err
+	}
+	bridgeURL, err := ValidateMCPBridgeURL(opts.MCPBridgeURL)
+	if err != nil {
+		return BuildAPIKey{}, err
+	}
+	if opts.AllowCodingAgent && mode == AgentToolModeMCPTunnel && bridgeURL == "" {
+		return BuildAPIKey{}, errors.New("mcp_bridge_url is required when agent_tool_mode is mcp_tunnel")
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, key := range g.keys {
 		if key.ID == id {
 			key.Name = name
-			key.Scope = scope
-			key.AllowCodingAgent = allowCodingAgent
-			key.AllowWebSearch = allowWebSearch
-			key.Enabled = enabled
-			key.AllowedAccounts = cloneNonNilStrings(allowedAccounts)
-			g.appendEventLocked("info", "auth", "", "", key.Name, "", fmt.Sprintf("Updated API key %q (scope=%s, coding_agent=%t, enabled=%t)", key.Name, key.Scope, key.AllowCodingAgent, key.Enabled))
+			key.Scope = opts.Scope
+			key.AllowCodingAgent = opts.AllowCodingAgent
+			key.AgentToolMode = mode
+			key.MCPBridgeURL = bridgeURL
+			key.AllowWebSearch = opts.AllowWebSearch
+			key.Enabled = opts.Enabled
+			key.AllowedAccounts = cloneNonNilStrings(opts.AllowedAccounts)
+			g.appendEventLocked("info", "auth", "", "", key.Name, "", fmt.Sprintf("Updated API key %q (scope=%s, coding_agent=%t, tool_mode=%s, enabled=%t)", key.Name, key.Scope, key.AllowCodingAgent, key.AgentToolMode, key.Enabled))
 			g.saveLocked()
 			return *key, nil
 		}
 	}
-	return BuildAPIKey{}, errors.New("API key not found")
+	return BuildAPIKey{}, ErrBuildKeyNotFound
 }
 
 // DeleteKey 删除指定受管 API key

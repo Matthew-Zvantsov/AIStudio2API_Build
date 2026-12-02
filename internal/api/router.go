@@ -190,6 +190,7 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	}
 	root.HandleFunc("POST /api/pairing/accounts", s.handlePairingAccount)
 	root.HandleFunc("PUT /api/pairing/accounts/{account}/cookies", s.handlePairingRenewal)
+	root.Handle("POST /internal/mcp-bridge", aistudio.DefaultMCPBridge())
 	return root
 }
 

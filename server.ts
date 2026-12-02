@@ -11,11 +11,15 @@ import {
   generateBuildKeySecret,
   isDiscoveryPlaceholderKey,
   maskApiKey,
+  normalizeAgentToolMode,
   parseModelAndRoute,
   pickNaturalAppletTitle,
   resolveApiKeyAuth,
   shouldRotateAppletForAccount,
+  validateAgentToolMode,
   validateBuildConfigPatch,
+  validateMcpBridgeUrl,
+  type AgentToolMode,
   type BuildAccountState,
   type BuildApiKey,
   type BuildEventKind,
@@ -374,7 +378,11 @@ function getBuildSnapshot(): BuildStateSnapshot {
   return {
     config: { ...buildConfig },
     accounts: accountStates,
-    keys: buildKeys.map((k) => ({ ...k, allowed_accounts: [...k.allowed_accounts] })),
+    keys: buildKeys.map((k) => ({
+      ...k,
+      agent_tool_mode: normalizeAgentToolMode(k.agent_tool_mode),
+      allowed_accounts: [...k.allowed_accounts],
+    })),
     events: [...buildEvents],
     summary: {
       opt_in_accounts: optIn.length,
@@ -1208,6 +1216,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         name?: string
         scope?: BuildKeyScope
         allow_coding_agent?: boolean
+        agent_tool_mode?: AgentToolMode
+        mcp_bridge_url?: string
         allow_web_search?: boolean
         allowed_accounts?: string[]
       }>(req)
@@ -1215,6 +1225,30 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (!name || name.length > 64) {
         sendJSON(res, 400, {
           error: { code: 'invalid_build_key', message: 'Key name must be between 1 and 64 characters.' },
+        })
+        return true
+      }
+      const allowCodingAgent = Boolean(body.allow_coding_agent)
+      const modeCheck = validateAgentToolMode(body.agent_tool_mode)
+      if (!modeCheck.ok) {
+        sendJSON(res, 400, {
+          error: { code: 'invalid_build_key', message: modeCheck.message },
+        })
+        return true
+      }
+      const urlCheck = validateMcpBridgeUrl(body.mcp_bridge_url)
+      if (!urlCheck.ok) {
+        sendJSON(res, 400, {
+          error: { code: 'invalid_build_key', message: urlCheck.message },
+        })
+        return true
+      }
+      if (allowCodingAgent && modeCheck.mode === 'mcp_tunnel' && !urlCheck.url) {
+        sendJSON(res, 400, {
+          error: {
+            code: 'invalid_build_key',
+            message: 'mcp_bridge_url is required when agent_tool_mode is mcp_tunnel.',
+          },
         })
         return true
       }
@@ -1228,7 +1262,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         name,
         key: generateBuildKeySecret(),
         scope,
-        allow_coding_agent: Boolean(body.allow_coding_agent),
+        allow_coding_agent: allowCodingAgent,
+        agent_tool_mode: modeCheck.mode,
+        ...(urlCheck.url ? { mcp_bridge_url: urlCheck.url } : {}),
         allow_web_search: body.allow_web_search !== false,
         enabled: true,
         allowed_accounts: allowedAccounts,
@@ -1239,7 +1275,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       appendBuildEvent(
         'info',
         'auth',
-        `Generated ${created.scope} key "${created.name}" (coding_agent=${created.allow_coding_agent}).`,
+        `Generated ${created.scope} key "${created.name}" (coding_agent=${created.allow_coding_agent}, tool_mode=${created.agent_tool_mode}).`,
         { key_name: created.name },
       )
       const snapshot = getBuildSnapshot()
@@ -1261,10 +1297,41 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
           name?: string
           scope?: BuildKeyScope
           allow_coding_agent?: boolean
+          agent_tool_mode?: AgentToolMode
+          mcp_bridge_url?: string
           allow_web_search?: boolean
           enabled?: boolean
           allowed_accounts?: string[]
         }>(req)
+        const nextAllowCodingAgent =
+          typeof body.allow_coding_agent === 'boolean'
+            ? body.allow_coding_agent
+            : existing.allow_coding_agent
+        const modeCheck =
+          body.agent_tool_mode !== undefined
+            ? validateAgentToolMode(body.agent_tool_mode)
+            : { ok: true as const, mode: normalizeAgentToolMode(existing.agent_tool_mode) }
+        if (!modeCheck.ok) {
+          sendJSON(res, 400, { error: { code: 'invalid_build_key', message: modeCheck.message } })
+          return true
+        }
+        const urlCheck =
+          body.mcp_bridge_url !== undefined
+            ? validateMcpBridgeUrl(body.mcp_bridge_url)
+            : { ok: true as const, url: existing.mcp_bridge_url ?? '' }
+        if (!urlCheck.ok) {
+          sendJSON(res, 400, { error: { code: 'invalid_build_key', message: urlCheck.message } })
+          return true
+        }
+        if (nextAllowCodingAgent && modeCheck.mode === 'mcp_tunnel' && !urlCheck.url) {
+          sendJSON(res, 400, {
+            error: {
+              code: 'invalid_build_key',
+              message: 'mcp_bridge_url is required when agent_tool_mode is mcp_tunnel.',
+            },
+          })
+          return true
+        }
         if (typeof body.name === 'string') {
           const trimmed = body.name.trim()
           if (!trimmed || trimmed.length > 64) {
@@ -1278,8 +1345,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         if (body.scope === 'hybrid' || body.scope === 'build_only') {
           existing.scope = body.scope
         }
-        if (typeof body.allow_coding_agent === 'boolean') {
-          existing.allow_coding_agent = body.allow_coding_agent
+        existing.allow_coding_agent = nextAllowCodingAgent
+        existing.agent_tool_mode = modeCheck.mode
+        if (urlCheck.url) {
+          existing.mcp_bridge_url = urlCheck.url
+        } else {
+          delete existing.mcp_bridge_url
         }
         if (typeof body.allow_web_search === 'boolean') {
           existing.allow_web_search = body.allow_web_search
@@ -1296,7 +1367,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         appendBuildEvent(
           'info',
           'auth',
-          `Updated API key "${existing.name}" (scope=${existing.scope}, coding_agent=${existing.allow_coding_agent}, enabled=${existing.enabled}).`,
+          `Updated API key "${existing.name}" (scope=${existing.scope}, coding_agent=${existing.allow_coding_agent}, tool_mode=${existing.agent_tool_mode}, enabled=${existing.enabled}).`,
           { key_name: existing.name },
         )
         const snapshot = getBuildSnapshot()
@@ -1374,6 +1445,32 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       })
       return true
     }
+  }
+
+  if (pathname === '/internal/mcp-bridge') {
+    if (method !== 'POST') {
+      sendJSON(res, 405, {
+        jsonrpc: '2.0',
+        error: { code: -32600, message: 'method not allowed' },
+      })
+      return true
+    }
+    const authHeader = String(req.headers.authorization ?? '').trim()
+    if (!authHeader.startsWith('Bearer ') || authHeader.slice(7).trim() === '') {
+      sendJSON(res, 401, {
+        jsonrpc: '2.0',
+        error: { code: -32001, message: 'missing bearer token' },
+      })
+      return true
+    }
+    sendJSON(res, 401, {
+      jsonrpc: '2.0',
+      error: {
+        code: -32001,
+        message: 'invalid or expired bridge session token (Go runtime required for active Build sessions)',
+      },
+    })
+    return true
   }
 
   // OpenAI & Gemini compatibility endpoints with Build Safe Mode routing (/v1, /v1beta, /build/v1, /build/agent/v1)

@@ -8,6 +8,7 @@ import type {
   AccountRefresh,
   AccountTask,
   AdminEvent,
+  AgentToolMode,
   BuildApiKey,
   BuildGuardConfig,
   BuildKeyScope,
@@ -371,6 +372,8 @@ export const api = {
     name: string
     scope: BuildKeyScope
     allow_coding_agent: boolean
+    agent_tool_mode?: AgentToolMode
+    mcp_bridge_url?: string
     allow_web_search: boolean
     allowed_accounts: string[]
   }) =>
@@ -384,6 +387,8 @@ export const api = {
       name: string
       scope: BuildKeyScope
       allow_coding_agent: boolean
+      agent_tool_mode?: AgentToolMode
+      mcp_bridge_url?: string
       allow_web_search: boolean
       enabled: boolean
       allowed_accounts: string[]

@@ -277,22 +277,38 @@ func assistantContextDigest(request GenerateRequest) (string, error) {
 	return fmt.Sprintf("%x", sum), err
 }
 
-// assistantToolPrompt 改写写代码助手的一轮请求，返回改写后的请求与是否用了说明文件
+// assistantToolOptions 描述本轮 Build 请求所使用的客户端工具传输协议与会话上下文
+type assistantToolOptions struct {
+	mode        AgentToolMode
+	nonce       string
+	aliases     *assistantToolAliases
+	bridgeURL   string
+	bridgeToken string
+}
+
+// assistantToolPrompt 改写写代码助手的一轮请求，返回改写后的请求与是否用了说明文件（默认使用 ask_question 兼容模式）
+func assistantToolPrompt(request GenerateRequest, transcriptEnd int, start int, file bool, context bool) (GenerateRequest, bool, error) {
+	return assistantToolPromptWithOptions(request, transcriptEnd, start, file, context, assistantToolOptions{mode: AgentToolModeAskQuestion})
+}
+
+// assistantToolPromptWithOptions 按指定的 AgentToolMode 改写写代码助手的一轮请求
 // 前 transcriptEnd 轮转录，只提交 start 起的对话轮
 // file 为真或自定义指令超过 assistantInstructionLimit 字节时用说明文件，context 为真时说明文件含系统提示词
 // 转录与说明文件的格式依据见 docs/build.md 的“对话历史转录”与“说明文件”两节
-func assistantToolPrompt(request GenerateRequest, transcriptEnd int, start int, file bool, context bool) (GenerateRequest, bool, error) {
+func assistantToolPromptWithOptions(request GenerateRequest, transcriptEnd int, start int, file bool, context bool, opts assistantToolOptions) (GenerateRequest, bool, error) {
+	mode := NormalizeAgentToolMode(opts.mode)
 	system, declarations, err := assistantContext(request)
 	if err != nil {
 		return request, false, err
 	}
-	forbidden := assistantWorkspaceTools
-	if request.Tools.GoogleSearch != nil {
-		forbidden = forbidden[:len(forbidden)-1]
+	hasTools := declarations != ""
+	if hasTools && (mode == AgentToolModeTextProtocol || mode == AgentToolModeMCPTunnel) {
+		if opts.aliases == nil {
+			opts.aliases = newAssistantToolAliases(request.Tools.Functions)
+		}
+		declarations = compileToolsToTypeScript(request.Tools.Functions, opts.aliases, assistantTextProtocolMaxSchemaBytes)
 	}
-	if declarations != "" {
-		forbidden = slices.DeleteFunc(slices.Clone(forbidden), func(name string) bool { return name == assistantQuestionTool })
-	}
+	forbidden := assistantForbiddenWorkspaceTools(mode, hasTools, request.Tools.GoogleSearch != nil)
 	prompt := fmt.Sprintf(assistantWorkspaceRule, strings.Join(forbidden, ", "))
 	if request.Tools.GoogleSearch != nil {
 		prompt += assistantSearchRule
@@ -320,6 +336,18 @@ func assistantToolPrompt(request GenerateRequest, transcriptEnd int, start int, 
 			return nil
 		}
 		for _, part := range linked.Parts {
+			if mode == AgentToolModeTextProtocol || mode == AgentToolModeMCPTunnel {
+				switch {
+				case part.FunctionCall != nil:
+					parts = append(parts, Part{Text: formatTextProtocolCallForHistory(part.FunctionCall, opts.nonce, opts.aliases)})
+					continue
+				case part.FunctionResult != nil:
+					parts = append(parts, Part{Text: formatTextProtocolResultForHistory(part.FunctionResult, opts.aliases)})
+					continue
+				}
+				parts = append(parts, part)
+				continue
+			}
 			next, entry := "", any(nil)
 			switch {
 			case part.FunctionCall != nil:
@@ -349,9 +377,25 @@ func assistantToolPrompt(request GenerateRequest, transcriptEnd int, start int, 
 	if transcriptEnd > 0 {
 		transcript, attachments = assistantTranscript(request.Contents[:transcriptEnd], turns[:transcriptEnd], assistantHistoryOpen, assistantHistoryClose)
 	}
+	formatToolsBlock := func(inFile bool) string {
+		if !hasTools {
+			return ""
+		}
+		switch mode {
+		case AgentToolModeTextProtocol:
+			return assistantTextToolProtocol(declarations, opts.nonce, inFile)
+		case AgentToolModeMCPTunnel:
+			return assistantMCPTunnelProtocol(declarations, opts.bridgeURL, opts.bridgeToken, inFile)
+		default:
+			if inFile {
+				return assistantFileToolProtocol
+			}
+			return fmt.Sprintf(assistantToolProtocol, declarations)
+		}
+	}
 	tools := ""
-	if declarations != "" {
-		tools = "\n\n" + fmt.Sprintf(assistantToolProtocol, declarations)
+	if hasTools {
+		tools = "\n\n" + formatToolsBlock(false)
 	}
 	instructions := prompt + tools
 	if transcriptEnd > 0 {
@@ -370,7 +414,7 @@ func assistantToolPrompt(request GenerateRequest, transcriptEnd int, start int, 
 		instructions = prompt + tools + "\n\n" + assistantInstructionsRule
 		filed := len(instructions) > assistantInstructionLimit
 		if filed {
-			instructions = prompt + "\n\n" + assistantFileToolProtocol + "\n\n" + assistantInstructionsRule
+			instructions = prompt + "\n\n" + formatToolsBlock(true) + "\n\n" + assistantInstructionsRule
 		}
 		if context && system != "" {
 			sections = append(sections, assistantInstructionsSystem+system)
@@ -472,7 +516,7 @@ func assistantPartsTooLong(contents []Content) bool {
 // planAssistantTurn 按续接的 trajectory 改写请求，返回本轮之后自定义指令中转录的开头分组数与说明文件摘要
 // 用了说明文件时开头分组数为 0
 // 续接与开启新 trajectory 的转录规则见 docs/build.md 的“对话历史转录”与“说明文件”两节
-func planAssistantTurn(request GenerateRequest, links []turnLink, trajectory *assistantTrajectory, start int) (GenerateRequest, int, string, error) {
+func planAssistantTurn(request GenerateRequest, links []turnLink, trajectory *assistantTrajectory, start int, opts assistantToolOptions) (GenerateRequest, int, string, error) {
 	context, err := assistantContextDigest(request)
 	if err != nil {
 		return request, 0, "", err
@@ -497,7 +541,7 @@ func planAssistantTurn(request GenerateRequest, links []turnLink, trajectory *as
 		transcribed = links[groups-1].end
 	}
 	filed := trajectory != nil && trajectory.Context != ""
-	prepared, file, err := assistantToolPrompt(request, transcribed, start, filed, !filed || trajectory.Context != context)
+	prepared, file, err := assistantToolPromptWithOptions(request, transcribed, start, filed, !filed || trajectory.Context != context, opts)
 	if !file {
 		return prepared, groups, "", err
 	}
@@ -518,7 +562,7 @@ func assistantPromptText(contents []Content) string {
 }
 
 // prepareAssistantTurn 决定本轮提交到的 trajectory 并改写请求：对话续接得上账户应用中保存的 trajectory 时只提交续接位置之后的轮次，否则在应用中开启新 trajectory，账户没有应用或应用已被删除时照官网新建应用；附件与说明文件的上传和新建应用、开启新 trajectory 的请求同时进行
-func (c *Client) prepareAssistantTurn(ctx context.Context, lease *AccountLease, request GenerateRequest, links []turnLink, apiKey string) (assistantTurn, error) {
+func (c *Client) prepareAssistantTurn(ctx context.Context, lease *AccountLease, request GenerateRequest, links []turnLink, apiKey string, opts assistantToolOptions) (assistantTurn, error) {
 	applet := lease.assistantAppletID()
 	if applet != "" {
 		if _, err := c.openAssistantApplet(ctx, lease, applet, request.Model); errors.Is(err, errAssistantAppletGone) {
@@ -532,7 +576,7 @@ func (c *Client) prepareAssistantTurn(ctx context.Context, lease *AccountLease, 
 	if applet != "" {
 		trajectory, start = lease.findAssistantTrajectory(apiKey, links)
 	}
-	prepared, groups, context, err := planAssistantTurn(request, links, trajectory, start)
+	prepared, groups, context, err := planAssistantTurn(request, links, trajectory, start, opts)
 	if err != nil {
 		return assistantTurn{}, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
@@ -575,19 +619,21 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 	}
 	guard := DefaultBuildGuard()
 	guardCfg := guard.Config()
+	buildKey := BuildKeyFromContext(ctx)
+	buildKeyID := ""
+	keyName := ""
+	if buildKey != nil {
+		buildKeyID = buildKey.ID
+		keyName = buildKey.Name
+	}
+	profile := BuildProfileFromContext(ctx)
+	if profile == BuildProfilePlayground {
+		route := ResolveBuildModelRoute("", request.Model)
+		profile = route.Profile
+	}
 	if guardCfg.Enabled {
-		profile := BuildProfileFromContext(ctx)
-		if profile == BuildProfilePlayground {
-			route := ResolveBuildModelRoute("", request.Model)
-			profile = route.Profile
-		}
-		buildKey := BuildKeyFromContext(ctx)
-		keyName := ""
-		if buildKey != nil {
-			keyName = buildKey.Name
-			if profile == BuildProfileCodingAgent && !buildKey.AllowCodingAgent {
-				return nil, nil, &BuildGuardError{Status: http.StatusForbidden, Code: "coding_agent_not_allowed", Message: fmt.Sprintf("API key %q is restricted to Safe Chat", buildKey.Name)}
-			}
+		if buildKey != nil && profile == BuildProfileCodingAgent && !buildKey.AllowCodingAgent {
+			return nil, nil, &BuildGuardError{Status: http.StatusForbidden, Code: "coding_agent_not_allowed", Message: fmt.Sprintf("API key %q is restricted to Safe Chat", buildKey.Name)}
 		}
 		if profile == BuildProfileSafeChat && len(request.Tools.Functions) > 0 && request.Tools.ToolConfig.Mode != "none" {
 			if guardCfg.SafeChatToolPolicy == SafeChatToolReject {
@@ -597,6 +643,17 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 			request.Tools.ToolConfig.Mode = "none"
 			request.Tools.ToolConfig.AllowedFunctionNames = nil
 		}
+	}
+	toolMode, bridgeURL := resolveAssistantToolMode(ctx, request)
+	// 范式 2A（mcp_tunnel）：若客户端回传的是挂起中的虚拟 MCP 工具结果，直接唤醒原上游流，不重复计费或等待节流延迟
+	if toolMode == AgentToolModeMCPTunnel {
+		if resumed, ok := DefaultMCPBridge().ResumeWithToolResult(buildKeyID, trailingFunctionResults(request.Contents)); ok {
+			return &RPCResponse{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, func(_ io.Reader, emit func(Event) error) error {
+				return consumeMCPBridgeTurn(ctx, resumed, emit)
+			}, nil
+		}
+	}
+	if guardCfg.Enabled {
 		wait, err := guard.CheckAndRecordBeforeBuild(lease.Account().ID, lease.Account().Config.Label, profile, keyName)
 		if err != nil {
 			return nil, nil, err
@@ -620,22 +677,60 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 			functions = append(functions, function.Name)
 		}
 	}
+	aliases := newAssistantToolAliases(request.Tools.Functions)
 	apiKey, _ := ctx.Value(apiKeyContextKey{}).(string)
+	textNonce := ""
+	if toolMode == AgentToolModeTextProtocol || toolMode == AgentToolModeMCPTunnel {
+		textNonce = assistantTextNonce(apiKey, request.Contents)
+	}
 	historyDigest := assistantHistoryDigest(request.Contents)
 	links := turnLinks(request.Contents)
 	request.Contents = assistantSearches.restore(apiKey, request.Contents)
 	cleanup := &assistantCleanup{client: c, ctx: context.WithoutCancel(ctx), lease: lease, release: lease.Retain()}
+
+	var mcpSession *MCPBridgeSession
+	var mcpBgCtx context.Context
+	var mcpBgCancel context.CancelFunc
+	toolOpts := assistantToolOptions{
+		mode:      toolMode,
+		nonce:     textNonce,
+		aliases:   aliases,
+		bridgeURL: bridgeURL,
+	}
+	if toolMode == AgentToolModeMCPTunnel {
+		mcpBgCtx, mcpBgCancel = context.WithCancel(context.WithoutCancel(ctx))
+		var sessErr error
+		mcpSession, sessErr = DefaultMCPBridge().CreateSession(buildKeyID, request.Tools.Functions, aliases, mcpBgCancel, cleanup)
+		if sessErr != nil {
+			mcpBgCancel()
+			cleanup.run()
+			return nil, nil, sessErr
+		}
+		toolOpts.bridgeToken = mcpSession.Token
+	}
+
 	var streamBody []byte
 	var stream *RPCResponse
 	for recreated := false; ; recreated = true {
-		turn, err := c.prepareAssistantTurn(ctx, lease, request, links, apiKey)
+		turn, err := c.prepareAssistantTurn(ctx, lease, request, links, apiKey, toolOpts)
 		if err != nil {
-			cleanup.run()
+			if mcpSession != nil {
+				DefaultMCPBridge().Unregister(mcpSession, "prepare turn failed")
+			} else {
+				cleanup.run()
+			}
 			return nil, nil, err
 		}
 		cleanup.turn = turn
+		if toolMode == AgentToolModeMCPTunnel && turn.target.applet != "" {
+			c.seedAssistantBridgeScript(ctx, request.AccountID, turn.target.applet)
+		}
 		var generation assistantGeneration
-		generation, streamBody, stream, err = c.openAssistantGeneration(ctx, turn.request, entry, turn.target)
+		openCtx := ctx
+		if mcpBgCtx != nil {
+			openCtx = mcpBgCtx
+		}
+		generation, streamBody, stream, err = c.openAssistantGeneration(openCtx, turn.request, entry, turn.target)
 		cleanup.generation.Store(&generation)
 		var failure *RPCError
 		if err != nil && !recreated && generation.task == "" && !turn.target.created() && errors.As(err, &failure) && failure.StatusCode == http.StatusNotFound {
@@ -649,7 +744,11 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 			}
 		}
 		if err != nil {
-			cleanup.run()
+			if mcpSession != nil {
+				DefaultMCPBridge().Unregister(mcpSession, "open generation failed")
+			} else {
+				cleanup.run()
+			}
 			return nil, nil, err
 		}
 		break
@@ -666,16 +765,76 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 			c.afterAssistantCreated(cleanup.ctx, request.AccountID, turn.target.applet)
 		}()
 	}
+
+	// 范式 2A（mcp_tunnel）：上游任务流交由后台 goroutine 维持，使当前 HTTP 轮次可在工具调用时先返回给 OpenCode
+	if mcpSession != nil {
+		rawStream := stream.Body
+		go func() {
+			defer rawStream.Close()
+			decoder := &AssistantStreamDecoder{
+				Functions: functions,
+				ToolMode:  AgentToolModeMCPTunnel,
+				Aliases:   aliases,
+				Reopen: func() (io.ReadCloser, error) {
+					reopened, err := c.do(mcpBgCtx, assistantStreamMethod, request.AccountID, request.ID, streamBody, true)
+					if err != nil {
+						return nil, err
+					}
+					return reopened.Body, nil
+				},
+			}
+			var answer strings.Builder
+			var reply []Part
+			err := DecodeAssistantStream(rawStream, decoder, func(ev Event) error {
+				switch ev.Kind {
+				case EventText:
+					answer.WriteString(ev.Text)
+					reply = append(reply, Part{Text: ev.Text})
+				case EventToolCall:
+					reply = append(reply, Part{FunctionCall: ev.FunctionCall})
+				}
+				select {
+				case mcpSession.eventCh <- ev:
+					return nil
+				case <-mcpBgCtx.Done():
+					return mcpBgCtx.Err()
+				}
+			})
+			cleanup.completed.Store(decoder.failed || err == nil && decoder.finished && !decoder.stopped)
+			if err == nil {
+				assistantSearches.store(apiKey, historyDigest, answer.String(), decoder.searches)
+				if decoder.finished && !decoder.stopped && !decoder.malformed && !decoder.invalidTool {
+					cleanup.record.Store(&assistantTrajectory{
+						Tip: assistantTip(apiKey, turnLinkDigest(links[len(links)-1].digest, true, reply)), ID: cleanup.generation.Load().trajectory, HistoryGroups: turn.historyGroups, Context: turn.context,
+					})
+					history := append(slices.Clone(request.Contents), Content{Role: RoleAssistant, Parts: []Part{{Text: answer.String()}}})
+					cleanup.history.Store(&history)
+				}
+			}
+			mcpSession.finishStream(err)
+			cleanup.run()
+		}()
+		return &RPCResponse{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, func(_ io.Reader, emit func(Event) error) error {
+			return consumeMCPBridgeTurn(ctx, mcpSession, emit)
+		}, nil
+	}
+
 	stream.Body = &assistantStreamBody{ReadCloser: stream.Body, cleanup: cleanup}
 	return stream, func(source io.Reader, emit func(Event) error) error {
 		newDecoder := func(streamBody []byte) *AssistantStreamDecoder {
-			return &AssistantStreamDecoder{Functions: functions, Reopen: func() (io.ReadCloser, error) {
-				reopened, err := c.do(ctx, assistantStreamMethod, request.AccountID, request.ID, streamBody, true)
-				if err != nil {
-					return nil, err
-				}
-				return reopened.Body, nil
-			}}
+			return &AssistantStreamDecoder{
+				Functions: functions,
+				ToolMode:  toolMode,
+				TextNonce: textNonce,
+				Aliases:   aliases,
+				Reopen: func() (io.ReadCloser, error) {
+					reopened, err := c.do(ctx, assistantStreamMethod, request.AccountID, request.ID, streamBody, true)
+					if err != nil {
+						return nil, err
+					}
+					return reopened.Body, nil
+				},
+			}
 		}
 		var answer strings.Builder
 		var reply []Part
@@ -709,9 +868,17 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 			prompt := assistantEmptyReplyPrompt
 			switch {
 			case decoder.malformed:
-				prompt = assistantMalformedCallPrompt
+				if toolMode == AgentToolModeTextProtocol {
+					prompt = assistantTextProtocolRetryPrompt(textNonce, false)
+				} else {
+					prompt = assistantMalformedCallPrompt
+				}
 			case decoder.invalidTool:
-				prompt = assistantInvalidToolPrompt
+				if toolMode == AgentToolModeTextProtocol {
+					prompt = assistantTextProtocolRetryPrompt(textNonce, true)
+				} else {
+					prompt = assistantInvalidToolPrompt
+				}
 				// 任务在被禁止的工作区工具处截断时上游仍在运行，追加用户轮之前取消
 				if err = cleanup.cancel(ctx); err != nil {
 					break

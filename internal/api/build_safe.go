@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -268,6 +269,8 @@ func (s *server) handleBuildKeyCreate(w http.ResponseWriter, r *http.Request) {
 		Name             string                 `json:"name"`
 		Scope            aistudio.BuildKeyScope `json:"scope"`
 		AllowCodingAgent bool                   `json:"allow_coding_agent"`
+		AgentToolMode    aistudio.AgentToolMode `json:"agent_tool_mode"`
+		MCPBridgeURL     string                 `json:"mcp_bridge_url"`
 		AllowWebSearch   bool                   `json:"allow_web_search"`
 		AllowedAccounts  []string               `json:"allowed_accounts"`
 	}
@@ -276,7 +279,16 @@ func (s *server) handleBuildKeyCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	guard := aistudio.DefaultBuildGuard()
-	key, err := guard.CreateKey(body.Name, body.Scope, body.AllowCodingAgent, body.AllowWebSearch, body.AllowedAccounts)
+	key, err := guard.CreateKeyWithOptions(aistudio.BuildKeyOptions{
+		Name:             body.Name,
+		Scope:            body.Scope,
+		AllowCodingAgent: body.AllowCodingAgent,
+		AgentToolMode:    body.AgentToolMode,
+		MCPBridgeURL:     body.MCPBridgeURL,
+		AllowWebSearch:   body.AllowWebSearch,
+		Enabled:          true,
+		AllowedAccounts:  body.AllowedAccounts,
+	})
 	if err != nil {
 		writeAdminError(w, http.StatusBadRequest, "invalid_build_key", err.Error())
 		return
@@ -293,6 +305,8 @@ func (s *server) handleBuildKeyUpdate(w http.ResponseWriter, r *http.Request) {
 		Name             string                 `json:"name"`
 		Scope            aistudio.BuildKeyScope `json:"scope"`
 		AllowCodingAgent bool                   `json:"allow_coding_agent"`
+		AgentToolMode    aistudio.AgentToolMode `json:"agent_tool_mode"`
+		MCPBridgeURL     string                 `json:"mcp_bridge_url"`
 		AllowWebSearch   bool                   `json:"allow_web_search"`
 		Enabled          bool                   `json:"enabled"`
 		AllowedAccounts  []string               `json:"allowed_accounts"`
@@ -302,9 +316,22 @@ func (s *server) handleBuildKeyUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	guard := aistudio.DefaultBuildGuard()
-	key, err := guard.UpdateKey(id, body.Name, body.Scope, body.AllowCodingAgent, body.AllowWebSearch, body.Enabled, body.AllowedAccounts)
+	key, err := guard.UpdateKeyWithOptions(id, aistudio.BuildKeyOptions{
+		Name:             body.Name,
+		Scope:            body.Scope,
+		AllowCodingAgent: body.AllowCodingAgent,
+		AgentToolMode:    body.AgentToolMode,
+		MCPBridgeURL:     body.MCPBridgeURL,
+		AllowWebSearch:   body.AllowWebSearch,
+		Enabled:          body.Enabled,
+		AllowedAccounts:  body.AllowedAccounts,
+	})
 	if err != nil {
-		writeAdminError(w, http.StatusNotFound, "build_key_not_found", err.Error())
+		if errors.Is(err, aistudio.ErrBuildKeyNotFound) {
+			writeAdminError(w, http.StatusNotFound, "build_key_not_found", err.Error())
+			return
+		}
+		writeAdminError(w, http.StatusBadRequest, "invalid_build_key", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

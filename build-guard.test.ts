@@ -7,11 +7,14 @@ import {
   filterVisibleModelsForClient,
   generateBuildKeySecret,
   maskApiKey,
+  normalizeAgentToolMode,
   parseModelAndRoute,
   pickNaturalAppletTitle,
   resolveApiKeyAuth,
   shouldRotateAppletForAccount,
+  validateAgentToolMode,
   validateBuildConfigPatch,
+  validateMcpBridgeUrl,
   type BuildAccountState,
   type BuildApiKey,
   type SimpleModel,
@@ -59,6 +62,7 @@ function makeKey(overrides: Partial<BuildApiKey> = {}): BuildApiKey {
     key: generateBuildKeySecret(),
     scope: 'hybrid',
     allow_coding_agent: true,
+    agent_tool_mode: 'ask_question',
     allow_web_search: true,
     enabled: true,
     allowed_accounts: [],
@@ -333,4 +337,42 @@ test('Standby mode strictly blocks all bld_ keys and -build / -build-agent route
   assert.equal(hybridBlockedOnPlayground.allowed, false)
   assert.equal(hybridBlockedOnPlayground.code, 'build_mode_disabled')
 })
+
+test('validateAgentToolMode and validateMcpBridgeUrl enforce safe modes and public HTTPS tunnel URLs', () => {
+  assert.equal(normalizeAgentToolMode(undefined), 'ask_question')
+  assert.equal(normalizeAgentToolMode(''), 'ask_question')
+  assert.equal(normalizeAgentToolMode('text_protocol'), 'text_protocol')
+  assert.equal(normalizeAgentToolMode('mcp_tunnel'), 'mcp_tunnel')
+
+  const validXml = validateAgentToolMode('text_protocol')
+  assert.equal(validXml.ok, true)
+  if (validXml.ok) assert.equal(validXml.mode, 'text_protocol')
+
+  const invalidMode = validateAgentToolMode('invalid_mode')
+  assert.equal(invalidMode.ok, false)
+
+  const okUrl = validateMcpBridgeUrl('https://bridge.example.com/')
+  assert.equal(okUrl.ok, true)
+  if (okUrl.ok) assert.equal(okUrl.url, 'https://bridge.example.com')
+
+  const emptyUrl = validateMcpBridgeUrl('')
+  assert.equal(emptyUrl.ok, true)
+  if (emptyUrl.ok) assert.equal(emptyUrl.url, '')
+
+  for (const bad of [
+    'http://bridge.example.com',
+    'https://localhost:8443',
+    'https://mybox.local/bridge',
+    'https://127.0.0.1:2048',
+    'https://10.0.0.5',
+    'https://192.168.1.20',
+    'https://172.16.0.1',
+    'https://user:pass@bridge.example.com',
+    'not-a-url',
+  ]) {
+    const res = validateMcpBridgeUrl(bad)
+    assert.equal(res.ok, false, `expected ${bad} to be rejected`)
+  }
+})
+
 

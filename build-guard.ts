@@ -4,6 +4,7 @@ export type BuildPreset = 'maximum' | 'balanced' | 'custom'
 export type BuildKeyScope = 'hybrid' | 'build_only'
 export type BuildProfile = 'playground' | 'safe_chat' | 'coding_agent'
 export type SafeChatToolPolicy = 'reject' | 'strip'
+export type AgentToolMode = 'ask_question' | 'text_protocol' | 'mcp_tunnel'
 export type BuildEventKind = 'pacing' | 'quota' | 'profile' | 'applet' | 'quarantine' | 'auth' | 'config'
 export type BuildEventSeverity = 'info' | 'warn' | 'error'
 
@@ -57,6 +58,8 @@ export interface BuildApiKey {
   key: string
   scope: BuildKeyScope
   allow_coding_agent: boolean
+  agent_tool_mode: AgentToolMode
+  mcp_bridge_url?: string
   allow_web_search: boolean
   enabled: boolean
   allowed_accounts: string[]
@@ -194,6 +197,85 @@ export function maskApiKey(key: string): string {
   const trimmed = key.trim()
   if (trimmed.length <= 10) return '••••••••'
   return `${trimmed.slice(0, 8)}••••••••${trimmed.slice(-4)}`
+}
+
+export function normalizeAgentToolMode(raw?: string): AgentToolMode {
+  if (raw === 'text_protocol' || raw === 'mcp_tunnel') return raw
+  return 'ask_question'
+}
+
+export function validateAgentToolMode(
+  raw?: string,
+): { ok: true; mode: AgentToolMode } | { ok: false; message: string } {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return { ok: true, mode: 'ask_question' }
+  if (trimmed === 'ask_question' || trimmed === 'text_protocol' || trimmed === 'mcp_tunnel') {
+    return { ok: true, mode: trimmed }
+  }
+  return {
+    ok: false,
+    message: `Invalid agent_tool_mode "${trimmed}" (expected ask_question, text_protocol, or mcp_tunnel).`,
+  }
+}
+
+function isPrivateOrLocalIPv4(host: string): boolean {
+  const parts = host.split('.')
+  if (parts.length !== 4 || parts.some((p) => !/^\d+$/.test(p))) return false
+  const nums = parts.map((p) => Number(p))
+  if (nums.some((n) => n < 0 || n > 255)) return false
+  const [a, b] = nums as [number, number, number, number]
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  return false
+}
+
+function isPrivateOrLocalIPv6(host: string): boolean {
+  const clean = host.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!clean.includes(':')) return false
+  return (
+    clean === '::' ||
+    clean === '::1' ||
+    clean.startsWith('fc') ||
+    clean.startsWith('fd') ||
+    clean.startsWith('fe8') ||
+    clean.startsWith('fe9') ||
+    clean.startsWith('fea') ||
+    clean.startsWith('feb')
+  )
+}
+
+export function validateMcpBridgeUrl(
+  raw?: string,
+): { ok: true; url: string } | { ok: false; message: string } {
+  const trimmed = String(raw ?? '')
+    .trim()
+    .replace(/\/+$/, '')
+  if (!trimmed) return { ok: true, url: '' }
+  if (trimmed.length > 512) {
+    return { ok: false, message: 'mcp_bridge_url must be at most 512 characters.' }
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return { ok: false, message: 'mcp_bridge_url must be a valid HTTPS URL.' }
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, message: 'mcp_bridge_url must use https://.' }
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, message: 'mcp_bridge_url must not contain embedded credentials.' }
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    return { ok: false, message: 'mcp_bridge_url must point to a public tunnel host, not localhost.' }
+  }
+  if (isPrivateOrLocalIPv4(host) || isPrivateOrLocalIPv6(host)) {
+    return { ok: false, message: 'mcp_bridge_url must not target loopback or private IP addresses.' }
+  }
+  return { ok: true, url: trimmed }
 }
 
 export function constantTimeEqual(a: string, b: string): boolean {

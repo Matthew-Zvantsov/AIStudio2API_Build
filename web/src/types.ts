@@ -667,6 +667,7 @@ export type BuildPreset = 'maximum' | 'balanced' | 'custom'
 export type BuildKeyScope = 'hybrid' | 'build_only'
 export type BuildProfile = 'playground' | 'safe_chat' | 'coding_agent'
 export type SafeChatToolPolicy = 'reject' | 'strip'
+export type AgentToolMode = 'ask_question' | 'text_protocol' | 'mcp_tunnel'
 export type BuildEventKind =
   | 'pacing'
   | 'quota'
@@ -723,6 +724,8 @@ export interface BuildApiKey {
   key: string
   scope: BuildKeyScope
   allow_coding_agent: boolean
+  agent_tool_mode: AgentToolMode
+  mcp_bridge_url?: string
   allow_web_search: boolean
   enabled: boolean
   allowed_accounts: string[]
