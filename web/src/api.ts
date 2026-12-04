@@ -8,12 +8,6 @@ import type {
   AccountRefresh,
   AccountTask,
   AdminEvent,
-  AgentToolMode,
-  BuildApiKey,
-  BuildGuardConfig,
-  BuildKeyScope,
-  BuildRouteTestResult,
-  BuildStateSnapshot,
   ChromeImportInput,
   ChromeProfileTier,
   CookieAccountsInput,
@@ -346,76 +340,6 @@ export const api = {
   deleteSystemInstruction: (id: string) =>
     requestCommand(`/api/prompts/system-instructions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
-    }),
-  buildState: () => requestJSON<BuildStateSnapshot>('/api/build/state'),
-  updateBuildConfig: (patch: Partial<BuildGuardConfig>) =>
-    requestJSON<BuildStateSnapshot>('/api/build/config', {
-      method: 'PUT',
-      body: jsonBody(patch),
-    }),
-  updateBuildAccount: (id: string, input: { build_enabled: boolean; build_only: boolean }) =>
-    requestJSON<BuildStateSnapshot>(`/api/build/accounts/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: jsonBody(input),
-    }),
-  rotateBuildApplet: (id: string) =>
-    requestJSON<BuildStateSnapshot>(
-      `/api/build/accounts/${encodeURIComponent(id)}/rotate-applet`,
-      { method: 'POST' },
-    ),
-  clearBuildQuarantine: (id: string) =>
-    requestJSON<BuildStateSnapshot>(
-      `/api/build/accounts/${encodeURIComponent(id)}/clear-quarantine`,
-      { method: 'POST' },
-    ),
-  createBuildKey: (input: {
-    name: string
-    scope: BuildKeyScope
-    allow_coding_agent: boolean
-    agent_tool_mode?: AgentToolMode
-    mcp_bridge_url?: string
-    allow_web_search: boolean
-    allowed_accounts: string[]
-  }) =>
-    requestJSON<{ key: BuildApiKey; state: BuildStateSnapshot }>('/api/build/keys', {
-      method: 'POST',
-      body: jsonBody(input),
-    }),
-  updateBuildKey: (
-    id: string,
-    input: {
-      name: string
-      scope: BuildKeyScope
-      allow_coding_agent: boolean
-      agent_tool_mode?: AgentToolMode
-      mcp_bridge_url?: string
-      allow_web_search: boolean
-      enabled: boolean
-      allowed_accounts: string[]
-    },
-  ) =>
-    requestJSON<{ key: BuildApiKey; state: BuildStateSnapshot }>(
-      `/api/build/keys/${encodeURIComponent(id)}`,
-      {
-        method: 'PUT',
-        body: jsonBody(input),
-      },
-    ),
-  deleteBuildKey: (id: string) =>
-    requestJSON<BuildStateSnapshot>(`/api/build/keys/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-  clearBuildEvents: () =>
-    requestJSON<BuildStateSnapshot>('/api/build/events', { method: 'DELETE' }),
-  testBuildRoute: (input: {
-    key_id?: string
-    pathname: string
-    model: string
-    has_client_tools: boolean
-  }) =>
-    requestJSON<BuildRouteTestResult>('/api/build/test-route', {
-      method: 'POST',
-      body: jsonBody(input),
     }),
 }
 

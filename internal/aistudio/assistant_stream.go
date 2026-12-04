@@ -16,16 +16,9 @@ import (
 type AssistantStreamDecoder struct {
 	// Functions 是请求声明的函数名，不为空时正文中的调用代码块解码为函数调用
 	Functions []string
-	// ToolMode 是本次 Coding Agent 请求使用的客户端工具传输方式，空值按 ask_question 兼容模式处理
-	ToolMode AgentToolMode
-	// TextNonce 是范式 1（text_protocol）使用的会话随机标签 nonce
-	TextNonce string
-	// Aliases 是范式 1 / 2A 的客户端工具名与别名映射表
-	Aliases *assistantToolAliases
 	// Reopen 以同一任务重新打开任务流
-	Reopen    func() (io.ReadCloser, error)
-	textState *textProtocolStreamState
-	emitted   map[int64][]string
+	Reopen   func() (io.ReadCloser, error)
+	emitted  map[int64][]string
 	usage     map[int64]Usage
 	searched  map[int64]bool
 	grounding *GroundingMetadata
@@ -212,22 +205,8 @@ func (d *AssistantStreamDecoder) decodeStep(raw json.RawMessage, path string, ev
 		if events, isQuestion, err = d.decodeQuestion(action, path+"[9]", evidence); err != nil {
 			return nil, err
 		}
-		switch NormalizeAgentToolMode(d.ToolMode) {
-		case AgentToolModeTextProtocol:
-			// 范式 1 禁止包括 ask_question 在内的所有工作区内置工具（search_web 除外）
-			invalidAction = isJSONNull(rawAt(action, 18)) && (isQuestion || len(events) == 0)
-			if isQuestion && len(d.Functions) > 0 {
-				events = nil
-			}
-			missingCallQuestion = false
-		case AgentToolModeMCPTunnel:
-			// 范式 2A 允许容器通过 run_command 调用虚拟 MCP 桥接脚本
-			invalidAction = false
-			missingCallQuestion = false
-		default:
-			invalidAction = !isQuestion && isJSONNull(rawAt(action, 18)) && len(events) == 0
-			missingCallQuestion = isQuestion && len(events) == 0
-		}
+		invalidAction = !isQuestion && isJSONNull(rawAt(action, 18)) && len(events) == 0
+		missingCallQuestion = isQuestion && len(events) == 0
 		d.searched[number] = true
 	}
 	contentsRaw := rawAt(step, 0)
@@ -371,18 +350,9 @@ func (d *AssistantStreamDecoder) decodePart(step int64, index int, raw json.RawM
 	return d.text(delta), nil
 }
 
-// text 返回正文增量的事件；声明了函数时按所选模式解析调用块（ask_question 保持旧行为，text_protocol 解析 nonce XML 且 Soft Drain，mcp_tunnel 直出正文）
+// text 返回正文增量的事件；声明了函数时把 function_calls 代码块解码为函数调用
 func (d *AssistantStreamDecoder) text(delta string) []Event {
 	if len(d.Functions) == 0 {
-		return []Event{{Kind: EventText, Text: delta}}
-	}
-	switch NormalizeAgentToolMode(d.ToolMode) {
-	case AgentToolModeTextProtocol:
-		if d.textState == nil {
-			d.textState = newTextProtocolStreamState(d.TextNonce, d.Aliases)
-		}
-		return d.textState.feed(d, delta)
-	case AgentToolModeMCPTunnel:
 		return []Event{{Kind: EventText, Text: delta}}
 	}
 	if d.called {
@@ -690,8 +660,6 @@ func (d *AssistantStreamDecoder) End() ([]Event, error) {
 	}
 	var events []Event
 	switch {
-	case d.textState != nil:
-		events = d.textState.flushEnd(d)
 	case d.block:
 		events = d.callBlock(d.held + "\n" + assistantFence)
 	case !d.called && d.held != "" && (!(d.malformed || d.invalidTool) || strings.TrimSpace(d.held) != ""):

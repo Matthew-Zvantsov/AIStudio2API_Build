@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 
 export type BuildPreset = 'maximum' | 'balanced' | 'custom'
 export type BuildKeyScope = 'hybrid' | 'build_only'
@@ -27,6 +29,13 @@ export interface BuildGuardConfig {
   auto_quarantine_malformed_threshold: number
 }
 
+export interface UpstreamAccountSummary {
+  id: string
+  label: string
+  enabled: boolean
+  state: string
+}
+
 export interface BuildAccountState {
   account_id: string
   label: string
@@ -47,7 +56,6 @@ export interface BuildAccountState {
   applet_title: string
   applet_created_at?: string
   trajectories_count: number
-  /** Internal sliding timestamps (ms) used for rolling windows; omitted from wire snapshot when stripped */
   request_timestamps_ms?: number[]
   agent_step_timestamps_ms?: number[]
 }
@@ -85,6 +93,13 @@ export interface BuildStateSnapshot {
   accounts: Omit<BuildAccountState, 'request_timestamps_ms' | 'agent_step_timestamps_ms'>[]
   keys: BuildApiKey[]
   events: BuildSecurityEvent[]
+  plugin?: {
+    mode: 'sidecar'
+    upstream_connected: boolean
+    upstream_url: string
+    account_pinning_active: boolean
+    runtime_applet_reset_available: boolean
+  }
   summary: {
     opt_in_accounts: number
     ready_accounts: number
@@ -132,6 +147,15 @@ export interface GuardDecision {
   eventSeverity?: BuildEventSeverity
 }
 
+export interface SimpleModel {
+  id: string
+  name: string
+  description?: string
+  methods: string[]
+  capabilities?: Record<string, boolean>
+  channels?: string[]
+}
+
 export const NATURAL_APPLET_TITLES: readonly string[] = [
   'Workspace Notes',
   'API Prototype',
@@ -147,7 +171,10 @@ export const NATURAL_APPLET_TITLES: readonly string[] = [
   'Style Inspector',
 ]
 
-export const BUILD_PRESETS: Record<Exclude<BuildPreset, 'custom'>, Omit<BuildGuardConfig, 'enabled' | 'strict_isolation' | 'preset'>> = {
+export const BUILD_PRESETS: Record<
+  Exclude<BuildPreset, 'custom'>,
+  Omit<BuildGuardConfig, 'enabled' | 'strict_isolation' | 'preset'>
+> = {
   maximum: {
     min_delay_sec: 25,
     jitter_sec: 20,
@@ -179,6 +206,20 @@ export const BUILD_PRESETS: Record<Exclude<BuildPreset, 'custom'>, Omit<BuildGua
     auto_quarantine_malformed_threshold: 3,
   },
 }
+
+const MAX_SECURITY_EVENTS = 200
+const THINKING_SUFFIX_RE = /\((minimal|low|medium|high|extra_high|xhigh|none|max)\)$/i
+const DISCOVERY_PLACEHOLDER_KEYS = new Set([
+  'none',
+  'null',
+  'empty',
+  'ollama',
+  'no-key',
+  'sk-no-key-required',
+  'dummy',
+  'test',
+  'placeholder',
+])
 
 export function createDefaultBuildConfig(): BuildGuardConfig {
   return {
@@ -296,7 +337,9 @@ export function pickNaturalAppletTitle(previousTitle?: string, seedIndex?: numbe
   return picked
 }
 
-const THINKING_SUFFIX_RE = /\((minimal|low|medium|high|extra_high|xhigh|none|max)\)$/i
+export function isDiscoveryPlaceholderKey(value: string): boolean {
+  return DISCOVERY_PLACEHOLDER_KEYS.has(value.trim().toLowerCase())
+}
 
 export function parseModelAndRoute(pathname: string, rawModelId: string): ParsedModelRoute {
   let viaPrefix: ParsedModelRoute['viaPrefix'] = 'none'
@@ -350,22 +393,6 @@ export function parseModelAndRoute(pathname: string, rawModelId: string): Parsed
     viaSuffix,
     strippedPathname,
   }
-}
-
-const DISCOVERY_PLACEHOLDER_KEYS = new Set([
-  'none',
-  'null',
-  'empty',
-  'ollama',
-  'no-key',
-  'sk-no-key-required',
-  'dummy',
-  'test',
-  'placeholder',
-])
-
-export function isDiscoveryPlaceholderKey(value: string): boolean {
-  return DISCOVERY_PLACEHOLDER_KEYS.has(value.trim().toLowerCase())
 }
 
 export function resolveApiKeyAuth(
@@ -435,7 +462,6 @@ export function checkRouteAuthorization(
     return { ok: false, status: auth.status ?? 401, code: auth.code ?? 'invalid_api_key', message: auth.message }
   }
 
-  // In Standby, all Build Safe Mode managed keys (Hybrid and Build-only) are locked down
   if (!config.enabled && (auth.keyKind === 'hybrid' || auth.keyKind === 'build_only')) {
     return {
       ok: false,
@@ -449,13 +475,13 @@ export function checkRouteAuthorization(
   const isBuildRoute = route.profile === 'safe_chat' || route.profile === 'coding_agent'
   const isBuildPrefix = route.viaPrefix !== 'none'
 
-  // Build-only keys cannot hit regular Playground routes
   if (auth.keyKind === 'build_only' && !isBuildRoute && !isBuildPrefix) {
     return {
       ok: false,
       status: 403,
       code: 'build_only_key_scope',
-      message: 'This API key is scoped to Build only. Use a -build model, /build/v1 prefix, or a Hybrid key for Playground.',
+      message:
+        'This API key is scoped to Build only. Use a -build model, /build/v1 prefix, or a Hybrid key for Playground.',
     }
   }
 
@@ -463,17 +489,15 @@ export function checkRouteAuthorization(
     return { ok: true }
   }
 
-  // Build route requires Build Safe Mode enabled
   if (!config.enabled) {
     return {
       ok: false,
       status: 403,
       code: 'build_mode_disabled',
-      message: 'Build Safe Mode is currently disabled. Enable it in the Build console tab first.',
+      message: 'Build Safe Mode is currently disabled. Enable it in the Build Safe Mode tab first.',
     }
   }
 
-  // Standard / Open keys cannot invoke Build when strict isolation is on
   if (config.strict_isolation && (auth.keyKind === 'standard' || auth.keyKind === 'open')) {
     return {
       ok: false,
@@ -483,7 +507,6 @@ export function checkRouteAuthorization(
     }
   }
 
-  // Coding Agent profile requires allow_coding_agent on the key
   if (route.profile === 'coding_agent' && auth.keyRecord && !auth.keyRecord.allow_coding_agent) {
     return {
       ok: false,
@@ -496,17 +519,10 @@ export function checkRouteAuthorization(
   return { ok: true }
 }
 
-export interface SimpleModel {
-  id: string
-  name: string
-  description?: string
-  methods: string[]
-  capabilities?: Record<string, boolean>
-}
-
 export function isBuildCapableModel(model: SimpleModel): boolean {
   if (model.id.endsWith('-build') || model.id.endsWith('-build-agent')) return false
-  return model.methods.includes('generateContent') && !model.capabilities?.image_generation
+  if (model.capabilities?.code_assistant === true) return true
+  return (model.methods ?? []).includes('generateContent') && !model.capabilities?.image_generation
 }
 
 export function filterVisibleModelsForClient(
@@ -517,9 +533,15 @@ export function filterVisibleModelsForClient(
 ): SimpleModel[] {
   const route = parseModelAndRoute(pathname, '')
   const regular = baseModels.filter((m) => !m.id.endsWith('-build') && !m.id.endsWith('-build-agent'))
-  const buildEligible = regular.filter(isBuildCapableModel)
+  const upstreamBuildIds = new Set(
+    baseModels
+      .filter((m) => m.id.endsWith('-build'))
+      .map((m) => m.id.slice(0, -'-build'.length)),
+  )
+  const buildEligible = regular.filter(
+    (m) => upstreamBuildIds.has(m.id) || isBuildCapableModel(m),
+  )
 
-  // Dedicated prefix /build/v1/models or /build/agent/v1/models exposes clean base model IDs
   if (route.viaPrefix !== 'none') {
     if (!config.enabled) return []
     if (config.strict_isolation && (auth.keyKind === 'standard' || auth.keyKind === 'open')) return []
@@ -550,12 +572,14 @@ export function filterVisibleModelsForClient(
         ...m,
         id: `${m.id}-build`,
         name: `${m.name} (Build Safe Chat)`,
+        channels: ['assistant'],
       })
       if (allowAgentListing) {
         buildModels.push({
           ...m,
           id: `${m.id}-build-agent`,
           name: `${m.name} (Build Coding Agent)`,
+          channels: ['assistant'],
         })
       }
     }
@@ -573,11 +597,10 @@ export function pruneWindow(timestamps: number[], windowMs: number, nowMs: numbe
   return timestamps.filter((t) => t > cutoff)
 }
 
-export function countAccountWindows(account: BuildAccountState, nowMs: number): {
-  lastHour: number
-  today: number
-  last5mSteps: number
-} {
+export function countAccountWindows(
+  account: BuildAccountState,
+  nowMs: number,
+): { lastHour: number; today: number; last5mSteps: number } {
   const all = account.request_timestamps_ms ?? []
   const steps = account.agent_step_timestamps_ms ?? []
   const hourCount = pruneWindow(all, 60 * 60 * 1000, nowMs).length
@@ -608,7 +631,11 @@ export function shouldRotateAppletForAccount(
   const byAge =
     createdMs > 0 && nowMs - createdMs >= Math.max(1, config.applet_rotate_hours) * 60 * 60 * 1000
 
-  return { rotate: byTrajectories || byAge || !account.applet_id, blockedByCooldown: false, cooldownRemainingMin: 0 }
+  return {
+    rotate: byTrajectories || byAge || !account.applet_id,
+    blockedByCooldown: false,
+    cooldownRemainingMin: 0,
+  }
 }
 
 export interface EvaluateGuardInput {
@@ -642,7 +669,6 @@ export function evaluateBuildGuard(input: EvaluateGuardInput): GuardDecision {
     return { allowed: true }
   }
 
-  // Profile guard: Safe Chat tool policy
   let stripClientTools = false
   if (route.profile === 'safe_chat' && hasClientTools) {
     if (config.safe_chat_tool_policy === 'reject') {
@@ -659,7 +685,6 @@ export function evaluateBuildGuard(input: EvaluateGuardInput): GuardDecision {
     stripClientTools = true
   }
 
-  // Context size guard
   const maxKb =
     route.profile === 'coding_agent' ? config.max_context_kb_agent : config.max_context_kb_safe_chat
   const contextKb = Math.ceil(contextBytes / 1024)
@@ -674,7 +699,6 @@ export function evaluateBuildGuard(input: EvaluateGuardInput): GuardDecision {
     }
   }
 
-  // Account eligibility: explicit opt-in, active, not quarantined, and permitted by key binding
   const allowedIds = auth.keyRecord?.allowed_accounts ?? []
   const optInAccounts = accounts.filter(
     (a) =>
@@ -690,7 +714,7 @@ export function evaluateBuildGuard(input: EvaluateGuardInput): GuardDecision {
       status: 503,
       code: 'no_build_accounts_enabled',
       message:
-        'No opt-in Build accounts are currently enabled for this key. Enable "Allow Build" on at least one account in Build -> Accounts & Applets.',
+        'No opt-in Build accounts are currently enabled for this key. Enable "Allow Build" on at least one account in Build Safe Mode -> Accounts & Applets.',
       eventKind: 'quota',
       eventSeverity: 'warn',
     }
@@ -709,7 +733,6 @@ export function evaluateBuildGuard(input: EvaluateGuardInput): GuardDecision {
     }
   }
 
-  // Pick account with lowest daily usage that passes hourly, daily, and 5m burst caps
   const sorted = [...healthyAccounts].sort((a, b) => a.requests_today - b.requests_today)
   let quotaReason = ''
   let bestAccount: BuildAccountState | null = null
@@ -884,4 +907,552 @@ export function validateBuildConfigPatch(
   }
 
   return { ok: true, config: next }
+}
+
+interface PersistedStateFile {
+  config: BuildGuardConfig
+  accounts: Record<string, BuildAccountState>
+  keys: BuildApiKey[]
+  events: BuildSecurityEvent[]
+}
+
+export class BuildGuardStore {
+  private readonly filePath: string
+  private config: BuildGuardConfig
+  private readonly accounts: Map<string, BuildAccountState>
+  private keys: BuildApiKey[]
+  private events: BuildSecurityEvent[]
+  private readonly onChangeListeners: Set<() => void>
+
+  constructor(dataDir = '') {
+    this.filePath = dataDir.trim() ? path.join(path.resolve(dataDir), 'build-safe-mode.json') : ''
+    this.config = createDefaultBuildConfig()
+    this.accounts = new Map()
+    this.keys = []
+    this.events = [
+      {
+        id: 'bev_init_sidecar',
+        time: new Date().toISOString(),
+        severity: 'info',
+        kind: 'config',
+        message:
+          'Build Safe Mode plugin initialized in Standby with Maximum Protection preset (opt-in required per account, strict isolation enabled).',
+      },
+    ]
+    this.onChangeListeners = new Set()
+    this.loadFromDisk()
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.onChangeListeners.add(listener)
+    return () => {
+      this.onChangeListeners.delete(listener)
+    }
+  }
+
+  private emitChange(): void {
+    for (const listener of this.onChangeListeners) {
+      try {
+        listener()
+      } catch {
+        // ignore listener failure
+      }
+    }
+  }
+
+  private loadFromDisk(): void {
+    if (!this.filePath || !fs.existsSync(this.filePath)) return
+    try {
+      const raw = fs.readFileSync(this.filePath, 'utf8')
+      const parsed = JSON.parse(raw) as Partial<PersistedStateFile>
+      if (parsed.config) {
+        const checked = validateBuildConfigPatch(createDefaultBuildConfig(), parsed.config)
+        if (checked.ok) this.config = checked.config
+      }
+      if (parsed.accounts && typeof parsed.accounts === 'object') {
+        for (const [id, st] of Object.entries(parsed.accounts)) {
+          if (st && typeof st === 'object') {
+            this.accounts.set(id, {
+              ...st,
+              account_id: st.account_id || id,
+              request_timestamps_ms: Array.isArray(st.request_timestamps_ms)
+                ? st.request_timestamps_ms
+                : [],
+              agent_step_timestamps_ms: Array.isArray(st.agent_step_timestamps_ms)
+                ? st.agent_step_timestamps_ms
+                : [],
+            })
+          }
+        }
+      }
+      if (Array.isArray(parsed.keys)) {
+        this.keys = parsed.keys.map((k) => ({
+          ...k,
+          agent_tool_mode: normalizeAgentToolMode(k.agent_tool_mode),
+          allowed_accounts: Array.isArray(k.allowed_accounts) ? k.allowed_accounts : [],
+        }))
+      }
+      if (Array.isArray(parsed.events)) {
+        this.events = parsed.events.slice(0, MAX_SECURITY_EVENTS)
+      }
+    } catch {
+      // keep safe defaults if persisted file is corrupted
+    }
+  }
+
+  private saveToDisk(): void {
+    if (!this.filePath) return
+    try {
+      const dir = path.dirname(this.filePath)
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+      const payload: PersistedStateFile = {
+        config: this.config,
+        accounts: Object.fromEntries(this.accounts.entries()),
+        keys: this.keys,
+        events: this.events,
+      }
+      const tmpPath = `${this.filePath}.tmp`
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 })
+      fs.renameSync(tmpPath, this.filePath)
+    } catch {
+      // non-fatal if read-only fs in ephemeral environment
+    }
+  }
+
+  getConfig(): BuildGuardConfig {
+    return { ...this.config }
+  }
+
+  getKeys(): BuildApiKey[] {
+    return this.keys.map((k) => ({
+      ...k,
+      agent_tool_mode: normalizeAgentToolMode(k.agent_tool_mode),
+      allowed_accounts: [...k.allowed_accounts],
+    }))
+  }
+
+  getKeyById(id: string): BuildApiKey | undefined {
+    const found = this.keys.find((k) => k.id === id)
+    if (!found) return undefined
+    return {
+      ...found,
+      agent_tool_mode: normalizeAgentToolMode(found.agent_tool_mode),
+      allowed_accounts: [...found.allowed_accounts],
+    }
+  }
+
+  ensureAccount(acc: UpstreamAccountSummary): BuildAccountState {
+    let state = this.accounts.get(acc.id)
+    if (!state) {
+      state = {
+        account_id: acc.id,
+        label: acc.label,
+        account_enabled: acc.enabled,
+        account_state: acc.state,
+        build_enabled: false,
+        build_only: false,
+        quarantined: false,
+        quarantine_reason: '',
+        requests_last_hour: 0,
+        requests_today: 0,
+        steps_last_5m: 0,
+        consecutive_failures: 0,
+        applet_id: '',
+        applet_title: pickNaturalAppletTitle(),
+        trajectories_count: 0,
+        request_timestamps_ms: [],
+        agent_step_timestamps_ms: [],
+      }
+      this.accounts.set(acc.id, state)
+    } else {
+      state.label = acc.label
+      state.account_enabled = acc.enabled
+      state.account_state = acc.state
+    }
+    return state
+  }
+
+  getAccountStates(upstreamAccounts: UpstreamAccountSummary[]): BuildAccountState[] {
+    const nowMs = Date.now()
+    return upstreamAccounts.map((acc) => {
+      const st = this.ensureAccount(acc)
+      const prunedReq = pruneWindow(st.request_timestamps_ms ?? [], 24 * 60 * 60 * 1000, nowMs)
+      const prunedSteps = pruneWindow(st.agent_step_timestamps_ms ?? [], 5 * 60 * 1000, nowMs)
+      st.request_timestamps_ms = prunedReq
+      st.agent_step_timestamps_ms = prunedSteps
+      st.requests_last_hour = pruneWindow(prunedReq, 60 * 60 * 1000, nowMs).length
+      st.requests_today = prunedReq.length
+      st.steps_last_5m = prunedSteps.length
+      return st
+    })
+  }
+
+  appendEvent(
+    severity: BuildEventSeverity,
+    kind: BuildEventKind,
+    message: string,
+    extra?: { account_id?: string; account_label?: string; key_name?: string; profile?: BuildProfile },
+  ): void {
+    const event: BuildSecurityEvent = {
+      id: `bev_${crypto.randomBytes(6).toString('hex')}`,
+      time: new Date().toISOString(),
+      severity,
+      kind,
+      ...(extra?.account_id ? { account_id: extra.account_id } : {}),
+      ...(extra?.account_label ? { account_label: extra.account_label } : {}),
+      ...(extra?.key_name ? { key_name: extra.key_name } : {}),
+      ...(extra?.profile ? { profile: extra.profile } : {}),
+      message,
+    }
+    this.events = [event, ...this.events].slice(0, MAX_SECURITY_EVENTS)
+    this.saveToDisk()
+  }
+
+  updateConfig(patch: Partial<BuildGuardConfig>): { ok: true; config: BuildGuardConfig } | { ok: false; message: string } {
+    const checked = validateBuildConfigPatch(this.config, patch)
+    if (!checked.ok) return checked
+    this.config = checked.config
+    this.appendEvent(
+      'info',
+      'config',
+      `Updated Build Safe Mode config (enabled=${this.config.enabled}, preset=${this.config.preset}, strict_isolation=${this.config.strict_isolation}).`,
+    )
+    this.saveToDisk()
+    this.emitChange()
+    return { ok: true, config: { ...this.config } }
+  }
+
+  updateAccountPolicy(
+    acc: UpstreamAccountSummary,
+    patch: { build_enabled?: boolean; build_only?: boolean },
+  ): BuildAccountState {
+    const st = this.ensureAccount(acc)
+    if (typeof patch.build_enabled === 'boolean') {
+      st.build_enabled = patch.build_enabled
+      if (!st.build_enabled) st.build_only = false
+    }
+    if (typeof patch.build_only === 'boolean') {
+      st.build_only = st.build_enabled ? patch.build_only : false
+    }
+    this.appendEvent(
+      'info',
+      'config',
+      `Updated Build opt-in for ${acc.label} (allow_build=${st.build_enabled}, build_only=${st.build_only}).`,
+      { account_id: acc.id, account_label: acc.label },
+    )
+    this.saveToDisk()
+    this.emitChange()
+    return st
+  }
+
+  rotateApplet(
+    acc: UpstreamAccountSummary,
+    opts?: { force?: boolean; runtimeCleared?: boolean },
+  ): { ok: true; account: BuildAccountState } | { ok: false; status: number; code: string; message: string } {
+    const st = this.ensureAccount(acc)
+    const nowMs = Date.now()
+    const check = shouldRotateAppletForAccount(st, this.config, nowMs)
+    if (!opts?.force && check.blockedByCooldown) {
+      const message = `Applet rotation cooldown active for ${acc.label} (${check.cooldownRemainingMin} min remaining to protect My Apps history).`
+      this.appendEvent('warn', 'applet', message, { account_id: acc.id, account_label: acc.label })
+      this.emitChange()
+      return { ok: false, status: 429, code: 'applet_rotation_cooldown', message }
+    }
+    const nextTitle = pickNaturalAppletTitle(st.applet_title)
+    st.applet_title = nextTitle
+    st.applet_id = opts?.runtimeCleared ? '' : `applet_${crypto.randomBytes(4).toString('hex')}`
+    st.applet_created_at = new Date(nowMs).toISOString()
+    st.trajectories_count = 0
+    this.appendEvent(
+      'info',
+      'applet',
+      opts?.runtimeCleared
+        ? `Cleared upstream applet cache and scheduled new cycle "${nextTitle}" for ${acc.label}.`
+        : `Rotated logical Build applet cycle for ${acc.label} to "${nextTitle}".`,
+      { account_id: acc.id, account_label: acc.label },
+    )
+    this.saveToDisk()
+    this.emitChange()
+    return { ok: true, account: st }
+  }
+
+  clearQuarantine(acc: UpstreamAccountSummary): BuildAccountState {
+    const st = this.ensureAccount(acc)
+    st.quarantined = false
+    st.quarantine_reason = ''
+    delete st.quarantined_at
+    st.consecutive_failures = 0
+    this.appendEvent('info', 'quarantine', `Manually cleared Build quarantine for ${acc.label}.`, {
+      account_id: acc.id,
+      account_label: acc.label,
+    })
+    this.saveToDisk()
+    this.emitChange()
+    return st
+  }
+
+  recordBuildRequest(accountId: string, profile: BuildProfile, keyId?: string, nowMs = Date.now()): void {
+    const st = this.accounts.get(accountId)
+    if (st) {
+      const reqs = pruneWindow(st.request_timestamps_ms ?? [], 24 * 60 * 60 * 1000, nowMs)
+      reqs.push(nowMs)
+      st.request_timestamps_ms = reqs
+      st.requests_last_hour = pruneWindow(reqs, 60 * 60 * 1000, nowMs).length
+      st.requests_today = reqs.length
+      if (profile === 'coding_agent') {
+        const steps = pruneWindow(st.agent_step_timestamps_ms ?? [], 5 * 60 * 1000, nowMs)
+        steps.push(nowMs)
+        st.agent_step_timestamps_ms = steps
+        st.steps_last_5m = steps.length
+      }
+      const jitterSec =
+        this.config.jitter_sec > 0 ? crypto.randomInt(0, this.config.jitter_sec + 1) : 0
+      st.last_build_request_at = new Date(nowMs).toISOString()
+      st.next_ready_at = new Date(
+        nowMs + (this.config.min_delay_sec + jitterSec) * 1000,
+      ).toISOString()
+      st.trajectories_count += 1
+      st.consecutive_failures = 0
+    }
+    if (keyId) {
+      this.recordKeyUsage(keyId, nowMs)
+    }
+    this.saveToDisk()
+    this.emitChange()
+  }
+
+  recordKeyUsage(keyId: string, nowMs = Date.now()): void {
+    const target = this.keys.find((k) => k.id === keyId)
+    if (!target) return
+    const today = new Date(nowMs).toISOString().slice(0, 10)
+    if (!target.last_used_at || target.last_used_at.slice(0, 10) !== today) {
+      target.requests_today = 0
+    }
+    target.requests_today += 1
+    target.last_used_at = new Date(nowMs).toISOString()
+    this.saveToDisk()
+  }
+
+  recordUpstreamFailure(
+    accountId: string,
+    failureKind: 'http_403' | 'verification_required' | 'malformed_function_call' | 'waa_error',
+  ): boolean {
+    const st = this.accounts.get(accountId)
+    if (!st) return false
+    const result = evaluateCircuitBreaker(st, this.config, failureKind)
+    st.consecutive_failures = result.nextFailures
+    if (result.shouldQuarantine) {
+      st.quarantined = true
+      st.quarantine_reason = result.reason
+      st.quarantined_at = new Date().toISOString()
+      this.appendEvent('error', 'quarantine', `Auto-quarantined ${st.label}: ${result.reason}`, {
+        account_id: st.account_id,
+        account_label: st.label,
+      })
+    } else {
+      this.appendEvent(
+        'warn',
+        'quarantine',
+        `Recorded Build upstream failure (${failureKind}) on ${st.label} (${st.consecutive_failures}/${this.config.auto_quarantine_malformed_threshold}).`,
+        { account_id: st.account_id, account_label: st.label },
+      )
+    }
+    this.saveToDisk()
+    this.emitChange()
+    return result.shouldQuarantine
+  }
+
+  createKey(
+    body: {
+      name?: string
+      scope?: BuildKeyScope
+      allow_coding_agent?: boolean
+      agent_tool_mode?: AgentToolMode
+      mcp_bridge_url?: string
+      allow_web_search?: boolean
+      allowed_accounts?: string[]
+    },
+    validAccountIds: Set<string>,
+  ): { ok: true; key: BuildApiKey } | { ok: false; message: string } {
+    const name = String(body.name ?? '').trim()
+    if (!name || name.length > 64) {
+      return { ok: false, message: 'Key name must be between 1 and 64 characters.' }
+    }
+    const allowCodingAgent = Boolean(body.allow_coding_agent)
+    const modeCheck = validateAgentToolMode(body.agent_tool_mode)
+    if (!modeCheck.ok) return modeCheck
+    const urlCheck = validateMcpBridgeUrl(body.mcp_bridge_url)
+    if (!urlCheck.ok) return urlCheck
+    if (allowCodingAgent && modeCheck.mode === 'mcp_tunnel' && !urlCheck.url) {
+      return { ok: false, message: 'mcp_bridge_url is required when agent_tool_mode is mcp_tunnel.' }
+    }
+    const scope: BuildKeyScope = body.scope === 'build_only' ? 'build_only' : 'hybrid'
+    const allowedAccounts = Array.isArray(body.allowed_accounts)
+      ? body.allowed_accounts.filter((id) => typeof id === 'string' && validAccountIds.has(id))
+      : []
+    const created: BuildApiKey = {
+      id: `bkey_${crypto.randomBytes(6).toString('hex')}`,
+      name,
+      key: generateBuildKeySecret(),
+      scope,
+      allow_coding_agent: allowCodingAgent,
+      agent_tool_mode: modeCheck.mode,
+      ...(urlCheck.url ? { mcp_bridge_url: urlCheck.url } : {}),
+      allow_web_search: body.allow_web_search !== false,
+      enabled: true,
+      allowed_accounts: allowedAccounts,
+      created_at: new Date().toISOString(),
+      requests_today: 0,
+    }
+    this.keys = [created, ...this.keys]
+    this.appendEvent(
+      'info',
+      'auth',
+      `Generated ${created.scope} key "${created.name}" (coding_agent=${created.allow_coding_agent}, tool_mode=${created.agent_tool_mode}).`,
+      { key_name: created.name },
+    )
+    this.saveToDisk()
+    this.emitChange()
+    return { ok: true, key: created }
+  }
+
+  updateKey(
+    id: string,
+    body: {
+      name?: string
+      scope?: BuildKeyScope
+      allow_coding_agent?: boolean
+      agent_tool_mode?: AgentToolMode
+      mcp_bridge_url?: string
+      allow_web_search?: boolean
+      enabled?: boolean
+      allowed_accounts?: string[]
+    },
+    validAccountIds: Set<string>,
+  ): { ok: true; key: BuildApiKey } | { ok: false; status: number; code: string; message: string } {
+    const existing = this.keys.find((k) => k.id === id)
+    if (!existing) {
+      return { ok: false, status: 404, code: 'build_key_not_found', message: 'Build API key not found.' }
+    }
+    const nextAllowCodingAgent =
+      typeof body.allow_coding_agent === 'boolean'
+        ? body.allow_coding_agent
+        : existing.allow_coding_agent
+    const modeCheck =
+      body.agent_tool_mode !== undefined
+        ? validateAgentToolMode(body.agent_tool_mode)
+        : { ok: true as const, mode: normalizeAgentToolMode(existing.agent_tool_mode) }
+    if (!modeCheck.ok) {
+      return { ok: false, status: 400, code: 'invalid_build_key', message: modeCheck.message }
+    }
+    const urlCheck =
+      body.mcp_bridge_url !== undefined
+        ? validateMcpBridgeUrl(body.mcp_bridge_url)
+        : { ok: true as const, url: existing.mcp_bridge_url ?? '' }
+    if (!urlCheck.ok) {
+      return { ok: false, status: 400, code: 'invalid_build_key', message: urlCheck.message }
+    }
+    if (nextAllowCodingAgent && modeCheck.mode === 'mcp_tunnel' && !urlCheck.url) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'invalid_build_key',
+        message: 'mcp_bridge_url is required when agent_tool_mode is mcp_tunnel.',
+      }
+    }
+    if (typeof body.name === 'string') {
+      const trimmed = body.name.trim()
+      if (!trimmed || trimmed.length > 64) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'invalid_build_key',
+          message: 'Key name must be between 1 and 64 characters.',
+        }
+      }
+      existing.name = trimmed
+    }
+    if (body.scope === 'hybrid' || body.scope === 'build_only') {
+      existing.scope = body.scope
+    }
+    existing.allow_coding_agent = nextAllowCodingAgent
+    existing.agent_tool_mode = modeCheck.mode
+    if (urlCheck.url) {
+      existing.mcp_bridge_url = urlCheck.url
+    } else {
+      delete existing.mcp_bridge_url
+    }
+    if (typeof body.allow_web_search === 'boolean') {
+      existing.allow_web_search = body.allow_web_search
+    }
+    if (typeof body.enabled === 'boolean') {
+      existing.enabled = body.enabled
+    }
+    if (Array.isArray(body.allowed_accounts)) {
+      existing.allowed_accounts = body.allowed_accounts.filter(
+        (accId) => typeof accId === 'string' && validAccountIds.has(accId),
+      )
+    }
+    this.appendEvent(
+      'info',
+      'auth',
+      `Updated API key "${existing.name}" (scope=${existing.scope}, coding_agent=${existing.allow_coding_agent}, tool_mode=${existing.agent_tool_mode}, enabled=${existing.enabled}).`,
+      { key_name: existing.name },
+    )
+    this.saveToDisk()
+    this.emitChange()
+    return { ok: true, key: { ...existing, allowed_accounts: [...existing.allowed_accounts] } }
+  }
+
+  deleteKey(id: string): boolean {
+    const target = this.keys.find((k) => k.id === id)
+    if (!target) return false
+    this.keys = this.keys.filter((k) => k.id !== id)
+    this.appendEvent('warn', 'auth', `Revoked API key "${target.name}".`, { key_name: target.name })
+    this.saveToDisk()
+    this.emitChange()
+    return true
+  }
+
+  clearEvents(): void {
+    this.events = []
+    this.saveToDisk()
+    this.emitChange()
+  }
+
+  snapshot(
+    upstreamAccounts: UpstreamAccountSummary[],
+    pluginMeta?: BuildStateSnapshot['plugin'],
+  ): BuildStateSnapshot {
+    const accountStates = this.getAccountStates(upstreamAccounts).map((st) => {
+      const { request_timestamps_ms: _r, agent_step_timestamps_ms: _s, ...wire } = st
+      return wire
+    })
+    const optIn = accountStates.filter((a) => a.build_enabled)
+    const ready = optIn.filter(
+      (a) => !a.quarantined && a.account_enabled && a.account_state === 'ready',
+    )
+    const quarantined = optIn.filter((a) => a.quarantined)
+    const buildOnly = optIn.filter((a) => a.build_only)
+    const requestsToday = accountStates.reduce((sum, a) => sum + a.requests_today, 0)
+
+    return {
+      config: { ...this.config },
+      accounts: accountStates,
+      keys: this.getKeys(),
+      events: [...this.events],
+      ...(pluginMeta ? { plugin: pluginMeta } : {}),
+      summary: {
+        opt_in_accounts: optIn.length,
+        ready_accounts: ready.length,
+        quarantined_accounts: quarantined.length,
+        build_only_accounts: buildOnly.length,
+        active_keys: this.keys.filter((k) => k.enabled).length,
+        hybrid_keys: this.keys.filter((k) => k.scope === 'hybrid').length,
+        build_only_keys: this.keys.filter((k) => k.scope === 'build_only').length,
+        requests_today: requestsToday,
+        daily_capacity: ready.length * this.config.daily_limit_per_account,
+      },
+    }
+  }
 }

@@ -10,18 +10,14 @@ export function hiddenModels(value: string | undefined | null): Set<string> {
   )
 }
 
-// buildChatModel 判断模型是否为经 Build 写代码助手回答的 -build 或 -build-agent 模型
+// buildChatModel 判断模型是否为经 Build 写代码助手回答的 -build 模型
 export function buildChatModel(model: Pick<Model, 'id'>): boolean {
-  return model.id.endsWith('-build') || model.id.endsWith('-build-agent')
+  return model.id.endsWith('-build')
 }
 
-// apiVisible 判断模型是否在公开 API 中提供：没有在模型目录中隐藏，-build / -build-agent 模型仅在 Build Safe Mode 启用时可见
-export function apiVisible(
-  model: Pick<Model, 'id'>,
-  config: ServiceConfig | null,
-  buildSafeEnabled = false,
-): boolean {
-  if (buildChatModel(model) && !buildSafeEnabled) return false
+// apiVisible 判断模型是否在公开 API 中提供：没有在模型目录中隐藏，-build 模型仅在开启 Build 对话模型时可见
+export function apiVisible(model: Pick<Model, 'id'>, config: ServiceConfig | null): boolean {
   if (config === null) return true
+  if (buildChatModel(model) && !config.build_chat_models) return false
   return !hiddenModels(config.hide_models).has(model.id)
 }

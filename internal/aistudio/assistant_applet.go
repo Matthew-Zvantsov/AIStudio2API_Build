@@ -501,9 +501,6 @@ func (c *Client) createAssistantApplet(ctx context.Context, lease *AccountLease,
 		return "", err
 	}
 	appletTitle := assistantAppletTitle
-	if DefaultBuildGuard().Config().Enabled {
-		appletTitle = PickNaturalAppletTitle("")
-	}
 	binding := appletTitle
 	if prompt != "" {
 		binding += " " + prompt

@@ -282,11 +282,6 @@ func parseModelCatalog(source io.Reader) (modelCatalog, error) {
 			catalog.models = append(catalog.models, entry.model)
 			catalog.entries[entry.model.ID] = entry
 		}
-		agentEntry := assistantAgentModelEntry(catalog.entries[base.ID])
-		if _, exists := catalog.entries[agentEntry.model.ID]; !exists {
-			catalog.models = append(catalog.models, agentEntry.model)
-			catalog.entries[agentEntry.model.ID] = agentEntry
-		}
 	}
 	return catalog, nil
 }

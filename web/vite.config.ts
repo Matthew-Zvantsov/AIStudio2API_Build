@@ -242,7 +242,7 @@ export default defineConfig({
       ],
     },
     proxy: Object.fromEntries(
-      ['/api', '/health', '/v1', '/v1beta', '/build'].map((path) => [
+      ['/api', '/health', '/v1', '/v1beta'].map((path) => [
         path,
         { target: serviceTarget, changeOrigin: false, ws: true },
       ]),

@@ -165,7 +165,6 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	control.HandleFunc("GET /api/status", s.handleStatus)
 	control.HandleFunc("GET /api/models", s.handleAdminModels)
 	s.registerAdmin(control)
-	s.registerBuildSafeAdmin(control)
 	s.registerLedger(control)
 	s.registerPrompts(control)
 	s.registerUpdates(control)
@@ -175,13 +174,8 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	keys := config.APIKeys
 	publicHandler := bodyLimitMiddleware(browserOriginMiddleware(keys, authMiddleware(keys, config.PublicModelsList, accountContextMiddleware(requestEncodingMiddleware(requestBodyMiddleware(config.Ledger, waitLaunchMiddleware(config.WaitLaunch, s.catalogRead, public)))))))
 	loggedHandler := requestLoggingMiddleware(config.Admin, corsMiddleware(publicHandler))
-	buildPrefixedHandler := buildPrefixMiddleware(loggedHandler)
 	root.Handle("/v1/", loggedHandler)
 	root.Handle("/v1beta/", loggedHandler)
-	root.Handle("/build/v1/", buildPrefixedHandler)
-	root.Handle("/build/v1beta/", buildPrefixedHandler)
-	root.Handle("/build/agent/v1/", buildPrefixedHandler)
-	root.Handle("/build/agent/v1beta/", buildPrefixedHandler)
 	root.Handle("/upload/", requestLoggingMiddleware(config.Admin, corsMiddleware(s.geminiUploadHandler(publicHandler))))
 	s.adminAuth = newAdminAuth(config)
 	root.Handle("/api/", s.adminAuth.handler(control))
@@ -190,7 +184,6 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	}
 	root.HandleFunc("POST /api/pairing/accounts", s.handlePairingAccount)
 	root.HandleFunc("PUT /api/pairing/accounts/{account}/cookies", s.handlePairingRenewal)
-	root.Handle("POST /internal/mcp-bridge", aistudio.DefaultMCPBridge())
 	return root
 }
 

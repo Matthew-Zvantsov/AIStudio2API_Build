@@ -72,11 +72,6 @@ import {
   Bot,
   Scale,
   FileText,
-  ShieldCheck,
-  EyeOff,
-  Terminal,
-  RotateCw,
-  SlidersHorizontal,
 } from '@lucide/vue'
 
 // icons 将界面语义名映射到 Lucide 图标
@@ -156,11 +151,6 @@ export const icons = {
   arrowUp: ArrowUp,
   grip: GripVertical,
   boxes: Boxes,
-  build: ShieldCheck,
-  eyeOff: EyeOff,
-  terminal: Terminal,
-  rotate: RotateCw,
-  sliders: SlidersHorizontal,
 } as const
 
 // IconName 是界面可用的图标语义名

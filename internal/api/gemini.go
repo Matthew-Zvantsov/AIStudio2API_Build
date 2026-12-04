@@ -330,7 +330,7 @@ func (s *server) handleGeminiModels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	models = filterModelsForBuildScope(r, s.searchModels(models))
+	models = s.searchModels(models)
 	page, next, err := geminiPage(r.URL.Query(), models, 50, 1000)
 	if err != nil {
 		writeGeminiError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())

@@ -21,7 +21,6 @@ const props = defineProps<{
   error: string
   config: ServiceConfig | null
   accounts: Account[]
-  buildSafeEnabled?: boolean
 }>()
 const emit = defineEmits<{
   saved: [config: ServiceConfig]
@@ -103,16 +102,14 @@ async function setModelAccounts(model: Model, ids: string[]): Promise<void> {
   )
 }
 
-// buildOff 判断模型是 -build / -build-agent 模型且 Build Safe Mode 未开启
+// buildOff 判断模型是 -build 模型且配置关闭了 Build 对话模型
 function buildOff(model: Model): boolean {
-  return buildChatModel(model) && props.buildSafeEnabled !== true
+  return buildChatModel(model) && props.config?.build_chat_models !== true
 }
 
 // hiddenCount 是在公开 API 中不提供的模型数
 const hiddenCount = computed(
-  () =>
-    props.models.filter((model) => !apiVisible(model, props.config, props.buildSafeEnabled === true))
-      .length,
+  () => props.models.filter((model) => !apiVisible(model, props.config)).length,
 )
 
 // setShown 保存模型是否在公开 API 中提供，保存的是隐藏名单
@@ -163,9 +160,7 @@ const filteredModels = computed(() => {
     const matchesMethod =
       selectedMethod.value === '' || modelMethods.includes(selectedMethod.value)
     const matchesVisibility =
-      visibility.value === '' ||
-      apiVisible(model, props.config, props.buildSafeEnabled === true) ===
-        (visibility.value === 'shown')
+      visibility.value === '' || apiVisible(model, props.config) === (visibility.value === 'shown')
     return matchesQuery && matchesMethod && matchesVisibility
   })
 })
@@ -398,7 +393,7 @@ function modelSummary(model: Model): string {
           >
             <UiSwitch
               :id="`model-api-${model.id}`"
-              :model-value="apiVisible(model, config, buildSafeEnabled === true)"
+              :model-value="apiVisible(model, config)"
               :disabled="saving || buildOff(model)"
               :aria-label="t('models.apiSwitch').replace('{model}', model.id)"
               @update:model-value="setShown(model, $event)"

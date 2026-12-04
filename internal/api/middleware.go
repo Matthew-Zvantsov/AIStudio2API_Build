@@ -704,35 +704,6 @@ func authMiddleware(configuredKeys func() string, publicModelsList func() bool, 
 			}
 		}
 
-		if buildKey, err := aistudio.DefaultBuildGuard().MatchAPIKey(rawCandidates); err != nil {
-			var guardErr *aistudio.BuildGuardError
-			if errors.As(err, &guardErr) {
-				setAccessLogAuthDiagnostic(r.Context(), r, firstProvided.source, maskAPIKeyHint(firstProvided.value), guardErr.Code)
-				w.Header().Set("Cache-Control", "no-store")
-				switch requestProtocol(r) {
-				case "gemini":
-					writeGeminiError(w, guardErr.Status, geminiErrorStatus(guardErr), guardErr.Message)
-				case "anthropic":
-					writeAnthropicError(w, guardErr.Status, anthropicErrorType(guardErr), guardErr.Message)
-				default:
-					writeOpenAIError(w, guardErr.Status, guardErr.Code, guardErr.Message)
-				}
-				return
-			}
-			setAccessLogAuthDiagnostic(r.Context(), r, firstProvided.source, maskAPIKeyHint(firstProvided.value), "invalid_key")
-			w.Header().Set("Cache-Control", "no-store")
-			writeAuthError(w, r)
-			return
-		} else if buildKey != nil {
-			label := apiKeyLabel(buildKey.Key)
-			ctx := aistudio.ContextWithAPIKey(r.Context(), buildKey.Key)
-			ctx = aistudio.ContextWithBuildKey(ctx, buildKey)
-			r = r.WithContext(ctx)
-			markAccessLogAuthorized(r.Context(), label)
-			next.ServeHTTP(w, r)
-			return
-		}
-
 		var keys []string
 		if configuredKeys != nil {
 			keys = apiKeys(configuredKeys())

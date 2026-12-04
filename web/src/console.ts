@@ -8,7 +8,6 @@ import type {
   AccountTask,
   AdminEvent,
   AdminLog,
-  BuildStateSnapshot,
   Cooldown,
   Model,
   RequestSummary,
@@ -45,62 +44,10 @@ const cooldowns = ref<Cooldown[]>([])
 // requests 是页面打开以来的请求，最近开始的在前，每次变化替换整个数组
 const requests = shallowRef<RequestSummary[]>([])
 const config = ref<ServiceConfig | null>(null)
-const buildState = ref<BuildStateSnapshot | null>(null)
-// normalizeBuildSnapshot normalizes nullable Go JSON slices (accounts/keys/events/allowed_accounts) into safe arrays
-export function normalizeBuildSnapshot(raw: BuildStateSnapshot): BuildStateSnapshot {
-  const accountsList = Array.isArray(raw.accounts) ? raw.accounts : []
-  const keysList = Array.isArray(raw.keys)
-    ? raw.keys.map((key) => ({
-        ...key,
-        agent_tool_mode:
-          key.agent_tool_mode === 'text_protocol' || key.agent_tool_mode === 'mcp_tunnel'
-            ? key.agent_tool_mode
-            : ('ask_question' as const),
-        allowed_accounts: Array.isArray(key.allowed_accounts) ? key.allowed_accounts : [],
-      }))
-    : []
-  const eventsList = Array.isArray(raw.events) ? raw.events : []
-  const summary = raw.summary ?? {
-    opt_in_accounts: 0,
-    ready_accounts: 0,
-    quarantined_accounts: 0,
-    build_only_accounts: 0,
-    active_keys: 0,
-    hybrid_keys: 0,
-    build_only_keys: 0,
-    requests_today: 0,
-    daily_capacity: 0,
-  }
-  return {
-    config: raw.config,
-    accounts: accountsList,
-    keys: keysList,
-    events: eventsList,
-    summary: {
-      opt_in_accounts: Number(summary.opt_in_accounts ?? 0),
-      ready_accounts: Number(summary.ready_accounts ?? 0),
-      quarantined_accounts: Number(summary.quarantined_accounts ?? 0),
-      build_only_accounts: Number(summary.build_only_accounts ?? 0),
-      active_keys: Number(summary.active_keys ?? 0),
-      hybrid_keys: Number(summary.hybrid_keys ?? 0),
-      build_only_keys: Number(summary.build_only_keys ?? 0),
-      requests_today: Number(summary.requests_today ?? 0),
-      daily_capacity: Number(summary.daily_capacity ?? 0),
-    },
-  }
-}
-
-function setBuildState(snapshot: BuildStateSnapshot): void {
-  buildState.value = normalizeBuildSnapshot(snapshot)
-  errors.build = ''
-  loading.build = false
-}
 
 // models 是公开 API 中提供的模型，API 试用页与接入页只列出它们
 const models = computed(() =>
-  catalogModels.value.filter((model) =>
-    apiVisible(model, config.value, buildState.value?.config.enabled === true),
-  ),
+  catalogModels.value.filter((model) => apiVisible(model, config.value)),
 )
 const update = ref<UpdateStatus | null>(null)
 const startPending = ref(false)
@@ -114,7 +61,6 @@ const loading = reactive({
   requests: true,
   cooldowns: true,
   config: true,
-  build: true,
 })
 const errors = reactive({
   accounts: '',
@@ -122,7 +68,6 @@ const errors = reactive({
   requests: '',
   cooldowns: '',
   config: '',
-  build: '',
 })
 // pendingDelete 为撤销时限内尚未提交的账户删除
 const pendingDelete = shallowRef<{ accounts: Account[]; timer: number } | null>(null)
@@ -242,26 +187,6 @@ async function loadConfig(): Promise<void> {
     errors.config = errorText(error)
   } finally {
     loading.config = false
-  }
-}
-
-async function loadBuildState(): Promise<void> {
-  loading.build = true
-  errors.build = ''
-  try {
-    const next = await api.buildState()
-    buildState.value = normalizeBuildSnapshot(next)
-    if (catalogModels.value.length === 0) {
-      void loadModels()
-    }
-  } catch (error) {
-    const message = errorText(error)
-    errors.build = message
-    if (buildState.value !== null) {
-      showNotice(message, 'error')
-    }
-  } finally {
-    loading.build = false
   }
 }
 
@@ -477,10 +402,7 @@ function handleAdminEvent(event: AdminEvent): void {
     accountTasks.value = event.data.tasks
     return
   }
-  if (event.type === 'build') {
-    setBuildState(event.data)
-    return
-  }
+  if (event.type !== 'request') return
   requests.value = upsertRequest(requests.value, event.data)
 }
 
@@ -493,7 +415,6 @@ function startConsole(): void {
     loading.requests = false
   })
   void loadConfig()
-  void loadBuildState()
   api.updateStatus().then(
     (value) => (update.value = value),
     () => undefined,
@@ -527,7 +448,6 @@ export function useConsole() {
     cooldowns,
     requests,
     config,
-    buildState,
     update,
     loading,
     errors,
@@ -540,8 +460,6 @@ export function useConsole() {
     closeNotice,
     loadAccountData,
     loadRequestData,
-    loadBuildState,
-    setBuildState,
     updateAccount,
     deleteAccounts,
     undoDelete,
